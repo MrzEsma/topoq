@@ -1,0 +1,21 @@
+{
+  "name": "voice-typer",
+  "productName": "VoiceTyper",
+  "version": "0.1.0",
+  "description": "دکمه شناور تایپ صوتی — dictation into any text input via Soniox realtime STT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "gen-icon": "node scripts/gen-icon.mjs",
+    "test:typer": "node scripts/test-typer.cjs"
+  },
+  "author": "Raitop",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^33.2.0"
+  },
+  "dependencies": {
+    "koffi": "^2.9.0",
+    "ws": "^8.18.0"
+  }
+}

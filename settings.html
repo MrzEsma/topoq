@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>تنظیمات تایپ صوتی</title>
+<style>
+  * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, sans-serif; }
+  body {
+    margin: 0; padding: 20px 22px; background: #f5f6fb; color: #23263b;
+    font-size: 14px; -webkit-user-select: none; user-select: none;
+  }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  .sub { color: #6b7096; font-size: 12.5px; margin-bottom: 18px; }
+  .card {
+    background: #fff; border: 1px solid #e3e5f2; border-radius: 10px;
+    padding: 14px 16px; margin-bottom: 14px;
+    box-shadow: 0 1px 3px rgba(40,45,90,.06);
+  }
+  label { display: block; font-weight: 600; margin-bottom: 7px; font-size: 13px; }
+  .row { display: flex; gap: 8px; }
+  input[type="password"], input[type="text"] {
+    flex: 1; direction: ltr; text-align: left; font-family: Consolas, monospace;
+    font-size: 13px; padding: 8px 10px; border: 1px solid #cdd0e4; border-radius: 7px;
+    background: #fbfbfe; outline: none;
+  }
+  input[type="password"]:focus, input[type="text"]:focus { border-color: #7c6cf0; }
+  button {
+    border: 0; border-radius: 7px; padding: 8px 16px; font-size: 13px;
+    font-family: inherit; cursor: pointer; background: #7c6cf0; color: #fff; font-weight: 600;
+  }
+  button.secondary { background: #eceefb; color: #4a44b8; }
+  button:disabled { opacity: .55; cursor: default; }
+  .hint { font-size: 11.5px; color: #8a8fae; margin-top: 7px; line-height: 1.7; }
+  .hint a { color: #7c6cf0; }
+  .checkbox-row { display: flex; gap: 22px; align-items: center; }
+  .checkbox-row label { margin: 0; display: flex; align-items: center; gap: 7px; font-weight: 500; cursor: pointer; }
+  #notice {
+    display: none; background: #fff7e0; border: 1px solid #f0d98c; color: #7a5c00;
+    border-radius: 8px; padding: 10px 13px; margin-bottom: 14px; font-size: 12.5px; line-height: 1.8;
+  }
+  #status { margin-top: 10px; font-size: 12.5px; min-height: 18px; line-height: 1.7; }
+  #status.ok { color: #0d8a4f; }
+  #status.err { color: #c22f2f; }
+  .footer { display: flex; gap: 8px; justify-content: flex-start; margin-top: 4px; }
+</style>
+</head>
+<body>
+  <h1>تنظیمات تایپ صوتی</h1>
+  <div class="sub">دکمه شناور برای تایپ با صدا در هر اینپوت متنی — با استیم ریل‌تایم سونیوکس</div>
+
+  <div id="notice"></div>
+
+  <div class="card">
+    <label>کلید API سونیوکس</label>
+    <div class="row">
+      <input type="password" id="apiKey" placeholder="soniox master API key" spellcheck="false" autocomplete="off">
+      <button class="secondary" id="showBtn">نمایش</button>
+      <button class="secondary" id="testBtn">تست</button>
+    </div>
+    <div class="hint">
+      کلید را از <a href="https://console.soniox.com">console.soniox.com</a> بگیرید (بخش API Keys).
+      کلید مستر فقط روی همین سیستم در تنظیمات اپ ذخیره می‌شود؛ برای هر بار ضبط، یک کلید موقتِ تک‌استفاده ساخته می‌شود.
+    </div>
+  </div>
+
+  <div class="card">
+    <label>زبان گفتار</label>
+    <div class="checkbox-row">
+      <label><input type="checkbox" id="langFa" checked> فارسی</label>
+      <label><input type="checkbox" id="langEn"> English</label>
+    </div>
+    <div class="hint">هر دو را می‌توانید همزمان انتخاب کنید؛ سونیوکس خودش بین زبان‌ها تشخیص می‌دهد.</div>
+  </div>
+
+  <div class="card">
+    <div id="status"></div>
+    <div class="footer">
+      <button id="saveBtn">ذخیره</button>
+    </div>
+  </div>
+
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+let currentKey = '';
+
+window.settingsApi.onNotice((msg) => {
+  const n = $('notice');
+  n.textContent = msg;
+  n.style.display = 'block';
+});
+
+(async () => {
+  const cfg = await window.settingsApi.getConfig();
+  if (cfg.apiKeyPreview) {
+    currentKey = '';
+    $('apiKey').value = '';
+    $('apiKey').placeholder = `ذخیره شده: ${cfg.apiKeyPreview} — برای تغییر، کلید جدید وارد کنید`;
+  }
+  $('langFa').checked = cfg.languageHints.includes('fa');
+  $('langEn').checked = cfg.languageHints.includes('en');
+})();
+
+$('showBtn').addEventListener('click', () => {
+  const inp = $('apiKey');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+});
+
+$('testBtn').addEventListener('click', async () => {
+  const key = $('apiKey').value.trim();
+  const status = $('status');
+  status.className = '';
+  status.textContent = 'در حال تست…';
+  $('testBtn').disabled = true;
+  try {
+    const result = await window.settingsApi.testKey(key || undefined);
+    status.className = 'ok';
+    status.textContent = `✓ کلید معتبر است — ${result.models.length} مدل در دسترس`;
+  } catch (err) {
+    status.className = 'err';
+    status.textContent = '✗ ' + err.message;
+  } finally {
+    $('testBtn').disabled = false;
+  }
+});
+
+$('saveBtn').addEventListener('click', async () => {
+  const languageHints = [];
+  if ($('langFa').checked) languageHints.push('fa');
+  if ($('langEn').checked) languageHints.push('en');
+  const patch = { languageHints };
+  const key = $('apiKey').value.trim();
+  if (key) patch.apiKey = key;
+  const result = await window.settingsApi.save(patch);
+  const status = $('status');
+  status.className = result.apiKeySet ? 'ok' : 'err';
+  status.textContent = result.apiKeySet
+    ? '✓ ذخیره شد. دکمه شناور آماده است — کلیک کنید و صحبت کنید.'
+    : 'ذخیره شد، اما کلید API هنوز وارد نشده است.';
+  if (result.apiKeySet) {
+    $('apiKey').value = '';
+    $('apiKey').placeholder = 'کلید ذخیره شد — برای تغییر، کلید جدید وارد کنید';
+  }
+});
+</script>
+</body>
+</html>
