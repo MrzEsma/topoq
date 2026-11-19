@@ -131,3 +131,21 @@ mkdirSync(outDir, { recursive: true });
 const outPath = path.join(outDir, 'icon.png');
 writeFileSync(outPath, png);
 console.log(`wrote ${outPath} (${png.length} bytes)`);
+
+// ICO wrapper around the same PNG (Vista+ accepts PNG-compressed ICO entries)
+// so Windows shortcuts show the app's own icon instead of electron.exe's.
+const icoHeader = Buffer.alloc(6);
+icoHeader.writeUInt16LE(0, 0); // reserved
+icoHeader.writeUInt16LE(1, 2); // type: icon
+icoHeader.writeUInt16LE(1, 4); // 1 image
+const entry = Buffer.alloc(16);
+entry.writeUInt8(W, 0); // width (0 = 256)
+entry.writeUInt8(H, 1);
+entry.writeUInt8(0, 2); // palette
+entry.writeUInt8(0, 3);
+entry.writeUInt16LE(1, 4); // color planes
+entry.writeUInt16LE(32, 6); // bits per pixel
+entry.writeUInt32LE(png.length, 8);
+entry.writeUInt32LE(22, 12); // data offset (6 + 16)
+writeFileSync(path.join(outDir, 'icon.ico'), Buffer.concat([icoHeader, entry, png]));
+console.log(`wrote ${path.join(outDir, 'icon.ico')}`);

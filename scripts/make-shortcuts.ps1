@@ -8,6 +8,7 @@ param(
 
 $project = Split-Path -Parent $PSScriptRoot
 $electron = Join-Path $project 'node_modules\electron\dist\electron.exe'
+$icon = Join-Path $project 'assets\icon.ico'
 $desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'VoiceTyper.lnk'
 $startupLnk = Join-Path ($env:APPDATA + '\Microsoft\Windows\Start Menu\Programs\Startup') 'VoiceTyper.lnk'
 
@@ -28,7 +29,7 @@ foreach ($lnk in @($desktopLnk, $startupLnk)) {
   $sc.TargetPath = $electron
   $sc.Arguments = '"' + $project + '"'
   $sc.WorkingDirectory = $project
-  $sc.IconLocation = "$electron,0"
+  $sc.IconLocation = if (Test-Path $icon) { "$icon,0" } else { "$electron,0" }
   $sc.Description = 'تایپ صوتی — دکمه شناور'
   $sc.Save()
   Write-Host "created: $lnk"
