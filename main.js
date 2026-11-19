@@ -252,11 +252,19 @@ function setState(next, message = '') {
 function applyTranscript(text, hasFinal) {
   if (state !== 'recording' || !session) return;
   const now = Date.now();
+  const apply = (t) => {
+    try {
+      typer.syncTo(t);
+      if (process.env.VT_DEBUG_WS) console.log(`[vt-typer] typed up to ${t.length} chars (final=${hasFinal}): "${t.slice(-40)}"`);
+    } catch (err) {
+      console.error('[vt-typer] FAILED:', err.message);
+    }
+  };
   if (hasFinal || now - lastApplyAt >= config.updateIntervalMs) {
     pendingTarget = null;
     clearTimeout(pendingTimer);
     lastApplyAt = now;
-    typer.syncTo(text);
+    apply(text);
   } else {
     pendingTarget = text;
     clearTimeout(pendingTimer);
@@ -265,7 +273,7 @@ function applyTranscript(text, hasFinal) {
       lastApplyAt = Date.now();
       const target = pendingTarget;
       pendingTarget = null;
-      typer.syncTo(target);
+      apply(target);
     }, config.updateIntervalMs);
   }
 }

@@ -15,7 +15,7 @@
     "electron": "^33.2.0"
   },
   "dependencies": {
-    "https-proxy-agent": "^9.1.0",
+    "https-proxy-agent": "^5.0.1",
     "koffi": "^2.9.0",
     "ws": "^8.18.0"
   }
