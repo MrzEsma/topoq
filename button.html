@@ -74,11 +74,29 @@ window.vt.onState((state, msg) => {
 // drags are touch-dead). We accumulate deltas between successive pointer
 // events; the window follows the accumulated travel.
 let pressX = 0, pressY = 0, lastX = 0, lastY = 0, dragDX = 0, dragDY = 0, dragging = false, pressed = false;
+let rafPending = false, sentDX = 0, sentDY = 0;
+
+// Send drag deltas at most once per animation frame (≤60/s). Touch streams
+// 100+ moves per second — one IPC + setBounds per move queues up and the
+// window visibly trails the finger; coalescing to one message per frame
+// keeps it glued to the finger.
+function scheduleDragSend() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => {
+    rafPending = false;
+    if (!dragging) return;
+    if (dragDX !== sentDX || dragDY !== sentDY) {
+      sentDX = dragDX; sentDY = dragDY;
+      window.vt.dragMove(dragDX, dragDY);
+    }
+  });
+}
 
 btn.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 && e.pointerType === 'mouse') return;
   pressX = lastX = e.clientX; pressY = lastY = e.clientY;
-  dragDX = 0; dragDY = 0; dragging = false; pressed = true;
+  dragDX = 0; dragDY = 0; sentDX = 0; sentDY = 0; dragging = false; pressed = true;
   try { btn.setPointerCapture(e.pointerId); } catch { /* synthetic pointers */ }
 });
 btn.addEventListener('pointermove', (e) => {
@@ -91,12 +109,13 @@ btn.addEventListener('pointermove', (e) => {
   dragDX += e.clientX - lastX;
   dragDY += e.clientY - lastY;
   lastX = e.clientX; lastY = e.clientY;
-  window.vt.dragMove(dragDX, dragDY);
+  scheduleDragSend();
 });
 const endDrag = (wasDrag) => {
   pressed = false;
   if (dragging) {
     dragging = false;
+    if (dragDX !== sentDX || dragDY !== sentDY) window.vt.dragMove(dragDX, dragDY); // flush last frame synchronously
     window.vt.dragEnd();
   } else if (wasDrag === false) {
     window.vt.toggle();
