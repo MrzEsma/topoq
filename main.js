@@ -72,6 +72,7 @@ let lastApplyAt = 0;
 let pendingTarget = null;
 let pendingTimer = null;
 let dragging = false;
+let dragSafety = null;
 let dragOrigin = null;
 let savePosTimer = null;
 
@@ -113,17 +114,51 @@ function notify(title, body) {
 
 /* ---------------------------------------------------------------- button */
 
-function createButtonWindow() {
+function clampToWorkArea(x, y, workArea) {
+  const margin = 6; // keep at least this much of the button inside the screen
+  return {
+    x: Math.min(Math.max(x, workArea.x + margin), workArea.x + workArea.width - BUTTON_SIZE - margin),
+    y: Math.min(Math.max(y, workArea.y + margin), workArea.y + workArea.height - BUTTON_SIZE - margin),
+  };
+}
+
+function pinButtonSize(why) {
+  if (!buttonWin || buttonWin.isDestroyed()) return;
+  const [w, h] = buttonWin.getContentSize();
+  if (w !== BUTTON_SIZE || h !== BUTTON_SIZE) {
+    const [x, y] = buttonWin.getPosition();
+    buttonWin.setBounds({ x, y, width: BUTTON_SIZE, height: BUTTON_SIZE });
+    console.log(`[vt] size pinned ${w}x${h} -> ${BUTTON_SIZE}x${BUTTON_SIZE} (${why})`);
+  }
+}
+
+function defaultButtonPos() {
   const { workArea } = screen.getPrimaryDisplay();
-  const pos = config.buttonPos || {
+  return {
     x: workArea.x + workArea.width - BUTTON_SIZE - 40,
     y: workArea.y + Math.round(workArea.height * 0.45),
   };
+}
+
+function resetButtonPosition() {
+  if (!buttonWin || buttonWin.isDestroyed()) return;
+  const p = clampToWorkArea(defaultButtonPos().x, defaultButtonPos().y, screen.getPrimaryDisplay().workArea);
+  buttonWin.setBounds({ x: p.x, y: p.y, width: BUTTON_SIZE, height: BUTTON_SIZE });
+  config.buttonPos = p;
+  saveConfig();
+  buttonWin.showInactive();
+}
+
+function createButtonWindow() {
+  const { workArea } = screen.getPrimaryDisplay();
+  const wanted = config.buttonPos || defaultButtonPos();
+  // Never restore an off-screen position — a lost button is unrecoverable UI.
+  const pos = clampToWorkArea(wanted.x, wanted.y, workArea);
   buttonWin = new BrowserWindow({
     width: BUTTON_SIZE,
     height: BUTTON_SIZE,
-    x: Math.min(pos.x, workArea.x + workArea.width - BUTTON_SIZE),
-    y: Math.min(pos.y, workArea.y + workArea.height - BUTTON_SIZE),
+    x: pos.x,
+    y: pos.y,
     frame: false,
     transparent: true,
     thickFrame: false, // WS_THICKFRAME is the root of transparent-window growth on Windows
@@ -146,17 +181,8 @@ function createButtonWindow() {
   // Watchdog: transparent frameless windows on Windows GROW (mostly in height)
   // on reposition (Electron bug family). Correct ANY drift ≥1px, and also poll
   // periodically — growth can settle in after the resize events stop flowing.
-  const pinButtonSize = (why) => {
-    if (!buttonWin || buttonWin.isDestroyed()) return;
-    const [w, h] = buttonWin.getContentSize();
-    if (w !== BUTTON_SIZE || h !== BUTTON_SIZE) {
-      const [x, y] = buttonWin.getPosition();
-      buttonWin.setBounds({ x, y, width: BUTTON_SIZE, height: BUTTON_SIZE });
-      console.log(`[vt] size pinned ${w}x${h} -> ${BUTTON_SIZE}x${BUTTON_SIZE} (${why})`);
-    }
-  };
   buttonWin.on('resize', () => pinButtonSize('resize-event'));
-  buttonWin._pinTimer = setInterval(() => pinButtonSize('poll'), 500);
+  buttonWin._pinTimer = setInterval(() => pinButtonSize('poll'), 250);
   buttonWin.on('closed', () => clearInterval(buttonWin._pinTimer));
   buttonWin.setAlwaysOnTop(true, 'screen-saver');
   buttonWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -300,6 +326,7 @@ function createTray() {
   tray.setToolTip('تایپ صوتی — کلیک روی دکمه: شروع/توقف تایپ صوتی');
   const rebuild = () => {
     const menu = Menu.buildFromTemplate([
+      { label: 'بازنشانی جای دکمه شناور', click: () => resetButtonPosition() },
       { label: 'تنظیمات', click: () => openSettings() },
       {
         label: 'نمایش دکمه شناور',
@@ -328,9 +355,10 @@ function createTray() {
     tray.setContextMenu(menu);
   };
   rebuild();
+  // Plain tray click only ever SHOWS the button (never hides — hiding from
+  // the tray is how users lose the button). Hiding stays in the context menu.
   tray.on('click', () => {
-    if (buttonWin && !buttonWin.isDestroyed() && buttonWin.isVisible()) buttonWin.hide();
-    else if (buttonWin && !buttonWin.isDestroyed()) buttonWin.showInactive();
+    if (buttonWin && !buttonWin.isDestroyed() && !buttonWin.isVisible()) buttonWin.showInactive();
   });
 }
 
@@ -396,23 +424,36 @@ function registerIpc() {
     const step = () => {
       if (!dragging || !buttonWin || buttonWin.isDestroyed()) return;
       const cur = screen.getCursorScreenPoint();
-      const x = dragOrigin.pos[0] + cur.x - dragOrigin.cur.x;
-      const y = dragOrigin.pos[1] + cur.y - dragOrigin.cur.y;
+      const clamped = clampToWorkArea(
+        dragOrigin.pos[0] + cur.x - dragOrigin.cur.x,
+        dragOrigin.pos[1] + cur.y - dragOrigin.cur.y,
+        screen.getPrimaryDisplay().workArea
+      );
       // setBounds (not setPosition): repositioning a transparent frameless
       // window on Windows grows it a few px each call — pin width/height
-      // explicitly every frame so it can never accumulate.
-      buttonWin.setBounds({ x, y, width: BUTTON_SIZE, height: BUTTON_SIZE });
+      // explicitly every frame so it can never accumulate. Position is
+      // clamped to the work area so the button can NEVER be dragged off-screen.
+      buttonWin.setBounds({ x: clamped.x, y: clamped.y, width: BUTTON_SIZE, height: BUTTON_SIZE });
       setTimeout(step, 16);
     };
     step();
+    // safety: a lost pointerup would make the button follow the cursor forever
+    clearTimeout(dragSafety);
+    dragSafety = setTimeout(() => { dragging = false; }, 30000);
   });
 
-  ipcMain.on('vt:drag-end', () => { dragging = false; });
+  ipcMain.on('vt:drag-end', () => {
+    dragging = false;
+    clearTimeout(dragSafety);
+    // the growth bug fires its last shot right after a drag ends — pin twice
+    setTimeout(() => pinButtonSize('post-drag'), 80);
+    setTimeout(() => pinButtonSize('post-drag-late'), 600);
+  });
 
   ipcMain.on('vt:context-menu', () => {
     const menu = Menu.buildFromTemplate([
+      { label: 'بازنشانی جای دکمه', click: () => resetButtonPosition() },
       { label: 'تنظیمات', click: () => openSettings() },
-      { label: 'مخفی کردن دکمه (از آیکن کنار ساعت)', enabled: false },
       { type: 'separator' },
       { label: 'خروج', click: () => app.quit() },
     ]);

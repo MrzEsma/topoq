@@ -91,6 +91,26 @@ btn.addEventListener('pointerup', (e) => {
     window.vt.toggle();
   }
 });
+// If the pointer is cancelled or capture is lost mid-drag (touch, alt-tab),
+// end the drag — otherwise the button would stick to the cursor forever.
+btn.addEventListener('pointercancel', () => {
+  if (dragging) {
+    dragging = false;
+    window.vt.dragEnd();
+  }
+});
+btn.addEventListener('lostpointercapture', () => {
+  if (dragging) {
+    dragging = false;
+    window.vt.dragEnd();
+  }
+});
+window.addEventListener('blur', () => {
+  if (dragging) {
+    dragging = false;
+    window.vt.dragEnd();
+  }
+});
 btn.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   window.vt.contextMenu();
