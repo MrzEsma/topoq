@@ -73,10 +73,11 @@ let pressX = 0, pressY = 0, dragging = false;
 btn.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   pressX = e.clientX; pressY = e.clientY; dragging = false;
-  btn.setPointerCapture(e.pointerId);
+  try { btn.setPointerCapture(e.pointerId); } catch { /* synthetic/touch pointers */ }
 });
 btn.addEventListener('pointermove', (e) => {
-  if (!btn.hasPointerCapture || !btn.hasPointerCapture(e.pointerId)) return;
+  const captured = btn.hasPointerCapture && btn.hasPointerCapture(e.pointerId);
+  if (!captured && e.buttons !== 1) return; // not our drag
   if (!dragging && (Math.abs(e.clientX - pressX) > 5 || Math.abs(e.clientY - pressY) > 5)) {
     dragging = true;
     window.vt.dragStart();
@@ -93,6 +94,9 @@ btn.addEventListener('pointerup', (e) => {
 });
 // If the pointer is cancelled or capture is lost mid-drag (touch, alt-tab),
 // end the drag — otherwise the button would stick to the cursor forever.
+// NOTE: no 'blur' handler here — this window NEVER receives focus by design
+// (WS_EX_NOACTIVATE), so Chromium blur events during clicks would kill
+// every drag before it starts.
 btn.addEventListener('pointercancel', () => {
   if (dragging) {
     dragging = false;
@@ -100,12 +104,6 @@ btn.addEventListener('pointercancel', () => {
   }
 });
 btn.addEventListener('lostpointercapture', () => {
-  if (dragging) {
-    dragging = false;
-    window.vt.dragEnd();
-  }
-});
-window.addEventListener('blur', () => {
   if (dragging) {
     dragging = false;
     window.vt.dragEnd();
