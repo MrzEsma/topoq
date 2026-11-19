@@ -100,54 +100,21 @@ btn.addEventListener('contextmenu', (e) => {
 });
 
 /* ------------------------------------------------- microphone capture -- */
-let audioCtx = null, micStream = null, workletNode = null;
+let micStream = null, recorder = null;
+window.__micDebug = [];
+const micTrace = (step, extra) => {
+  window.__micDebug.push(step + (extra !== undefined ? ': ' + extra : ''));
+  console.log('[mic]', step, extra ?? '');
+};
 
-// AudioWorklet processor source, loaded via data URL (no file:// origin issues).
-// Converts Float32 → Int16, resamples to 16 kHz if the context runs at another
-// rate (linear interpolation with cross-chunk carry: index -1 = previous
-// chunk's last sample), emits 100 ms chunks of 1600 samples.
-const WORKLET_SRC = `
-class VtProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.step = sampleRate / 16000;
-    this.fpos = 0;
-    this.prev = 0;
-    this.chunk = new Int16Array(1600);
-    this.idx = 0;
-  }
-  process(inputs) {
-    const ch = inputs[0] && inputs[0][0];
-    if (!ch) return true;
-    const N = ch.length;
-    while (this.fpos < N - 1) {
-      const i0 = Math.floor(this.fpos);
-      const frac = this.fpos - i0;
-      const a = i0 < 0 ? this.prev : ch[i0];
-      const b = ch[i0 + 1];
-      this.push(a * (1 - frac) + b * frac);
-      this.fpos += this.step;
-    }
-    this.fpos -= N;
-    this.prev = ch[N - 1];
-    return true;
-  }
-  push(v) {
-    v = v < -1 ? -1 : v > 1 ? 1 : v;
-    this.chunk[this.idx++] = v < 0 ? v * 0x8000 : v * 0x7fff;
-    if (this.idx === this.chunk.length) {
-      const out = this.chunk.slice();
-      this.port.postMessage(out.buffer, [out.buffer]);
-      this.idx = 0;
-    }
-  }
-}
-registerProcessor('vt-processor', VtProcessor);
-`;
-
+// Same capture path as the CloudCLI UI voice composer: MediaRecorder webm/opus
+// chunks streamed to Soniox with audio_format "auto" (the server auto-detects
+// the container — raw PCM was silently decoded as garbage).
 async function startMic() {
-  if (audioCtx) return;
+  if (recorder) return;
+  micTrace('startMic called');
   try {
+    micTrace('calling getUserMedia');
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
@@ -157,21 +124,24 @@ async function startMic() {
       },
       video: false,
     });
-    audioCtx = new AudioContext({ sampleRate: 16000 });
-    const workletUrl = `data:text/javascript;base64,${btoa(WORKLET_SRC)}`;
-    await audioCtx.audioWorklet.addModule(workletUrl);
-    workletNode = new AudioWorkletNode(audioCtx, 'vt-processor');
-    workletNode.port.onmessage = (e) => {
-      window.vt.sendAudio(new Uint8Array(e.data));
+    micTrace('getUserMedia resolved', micStream.getAudioTracks()[0]?.label);
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+    recorder = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
+    let chunkCount = 0;
+    recorder.ondataavailable = async (e) => {
+      if (!e.data || e.data.size === 0) return;
+      chunkCount += 1;
+      if (chunkCount === 1 || chunkCount % 20 === 0) micTrace('audio chunk #' + chunkCount, `${e.data.size}B ${mime || 'default'}`);
+      const buf = await e.data.arrayBuffer();
+      window.vt.sendAudio(new Uint8Array(buf));
     };
-    const src = audioCtx.createMediaStreamSource(micStream);
-    src.connect(workletNode);
-    // A zero-gain sink keeps the graph active without echoing mic to speakers.
-    const sink = audioCtx.createGain();
-    sink.gain.value = 0;
-    workletNode.connect(sink);
-    sink.connect(audioCtx.destination);
+    recorder.onerror = (e) => micTrace('recorder error', String(e.error || ''));
+    recorder.start(250);
+    micTrace('recorder started', mime || 'default mimeType');
   } catch (err) {
+    micTrace('FAILED', `${err.name}: ${err.message}`);
     console.error('mic start failed:', err);
     btn.classList.remove('recording', 'connecting');
     btn.classList.add('error');
@@ -182,10 +152,9 @@ async function startMic() {
 }
 
 function stopMic() {
-  try { if (workletNode) workletNode.disconnect(); } catch {}
-  try { if (audioCtx) audioCtx.close(); } catch {}
+  try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch {}
   try { if (micStream) micStream.getTracks().forEach((t) => t.stop()); } catch {}
-  workletNode = null; audioCtx = null; micStream = null;
+  recorder = null; micStream = null;
 }
 
 window.vt.onMicStart(() => { void startMic(); });

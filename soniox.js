@@ -99,19 +99,24 @@ class SonioxRealtimeSession extends EventEmitter {
 
       ws.on('open', () => {
         clearTimeout(timer);
+        // Same wire format as the CloudCLI UI voice composer: MediaRecorder
+        // webm/opus chunks with audio_format "auto" (server auto-detects the
+        // container). Raw PCM + explicit sample_rate decodes as garbage →
+        // tokens never arrive.
         ws.send(JSON.stringify({
           api_key: this.tempKey,
           model: this.model,
-          audio_format: 'pcm_s16le',
-          sample_rate: 16000,
-          num_channels: 1,
+          audio_format: 'auto',
           language_hints: this.languageHints,
           language_hints_strict: false,
           enable_endpoint_detection: true,
         }));
         this.keepaliveTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ keep_alive: true }));
+            // STT keepalive format per the SDK: {"type":"keepalive"} —
+            // NOT {"keep_alive":true} (that's the TTS class; STT server
+            // rejects it with "Control request type is invalid").
+            ws.send(JSON.stringify({ type: 'keepalive' }));
           }
         }, 5000);
         if (!settled) {
@@ -126,7 +131,11 @@ class SonioxRealtimeSession extends EventEmitter {
         try {
           msg = JSON.parse(data.toString('utf8'));
         } catch {
+          console.error('[vt-ws] non-JSON frame:', data.toString('utf8').slice(0, 200));
           return;
+        }
+        if (process.env.VT_DEBUG_WS) {
+          console.log('[vt-ws] msg:', data.toString('utf8').slice(0, 300));
         }
         if (msg.error_code || msg.error_message) {
           this.emit('error', new Error(msg.error_message || msg.error_code));
