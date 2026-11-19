@@ -15,19 +15,75 @@
 
 const { EventEmitter } = require('node:events');
 const WebSocket = require('ws');
+const { ProxyAgent, fetch: undiciFetch } = require('undici');
+const { HttpsProxyAgent } = require('https-proxy-agent');
 
 const SONIOX_WS_URL = 'wss://stt-rt.soniox.com/transcribe-websocket';
 const SONIOX_API_BASE = 'https://api.soniox.com/v1';
 const CONTROL_TOKENS = new Set(['<end>', '<fin>']);
+
+/* ---------------------------------------------------- network routing ---
+ * Soniox reachability from Iran flips between "direct works" and
+ * "ISP blocks api.soniox.com" (observed both within 24h). Try direct first;
+ * on failure fall back to local proxy candidates (nekobox defaults), cache
+ * the working route for 5 minutes, re-probe afterwards.
+ */
+const PROXY_CANDIDATES = [
+  ...(process.env.VT_PROXY ? process.env.VT_PROXY.split(',').map((s) => s.trim()).filter(Boolean) : []),
+  'http://127.0.0.1:2080',
+  'http://127.0.0.1:2081',
+];
+const ROUTE_TTL_MS = 5 * 60 * 1000;
+let activeRoute = { proxy: undefined, at: 0 }; // undefined = unknown, null = direct
+
+function routeFresh() {
+  return activeRoute.proxy !== undefined && Date.now() - activeRoute.at < ROUTE_TTL_MS;
+}
+
+async function attemptFetch(url, options, proxyUrl, timeoutMs = 8000) {
+  const dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : undefined;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const res = await undiciFetch(url, {
+    ...options,
+    dispatcher,
+    signal,
+  });
+  return res;
+}
+
+async function routedFetch(url, options = {}) {
+  if (routeFresh()) return attemptFetch(url, options, activeRoute.proxy);
+  let directErr;
+  try {
+    const res = await attemptFetch(url, options, null, 5000);
+    activeRoute = { proxy: null, at: Date.now() };
+    return res;
+  } catch (err) {
+    directErr = err;
+  }
+  for (const proxy of PROXY_CANDIDATES) {
+    try {
+      const res = await attemptFetch(url, options, proxy, 8000);
+      activeRoute = { proxy, at: Date.now() };
+      console.log(`[vt] soniox route via proxy ${proxy} (direct failed: ${directErr.message})`);
+      return res;
+    } catch { /* try next candidate */ }
+  }
+  throw directErr;
+}
+
+/** Current proxy route for the websocket (null = direct). */
+function activeProxyUrl() {
+  return routeFresh() && activeRoute.proxy ? activeRoute.proxy : null;
+}
 
 /**
  * Exchange a master Soniox API key for a short-lived single-use key scoped to
  * websocket transcription (same request body as the plugin's /realtime-key).
  */
 async function getTemporaryApiKey(masterKey) {
-  const res = await fetch(`${SONIOX_API_BASE}/auth/temporary-api-key`, {
+  const res = await routedFetch(`${SONIOX_API_BASE}/auth/temporary-api-key`, {
     method: 'POST',
-    signal: AbortSignal.timeout(15000),
     headers: {
       Authorization: `Bearer ${masterKey}`,
       'Content-Type': 'application/json',
@@ -50,8 +106,7 @@ async function getTemporaryApiKey(masterKey) {
 /** Quick connectivity/validity probe for the settings window. */
 async function validateKey(masterKey) {
   const tempKey = await getTemporaryApiKey(masterKey);
-  const res = await fetch(`${SONIOX_API_BASE}/models`, {
-    signal: AbortSignal.timeout(15000),
+  const res = await routedFetch(`${SONIOX_API_BASE}/models`, {
     headers: { Authorization: `Bearer ${tempKey}` },
   });
   if (!res.ok) {
@@ -84,7 +139,8 @@ class SonioxRealtimeSession extends EventEmitter {
   open(timeoutMs = 15000) {
     return new Promise((resolve, reject) => {
       let settled = false;
-      const ws = new WebSocket(SONIOX_WS_URL);
+      const proxyUrl = activeProxyUrl();
+      const ws = new WebSocket(SONIOX_WS_URL, proxyUrl ? { agent: new HttpsProxyAgent(proxyUrl) } : undefined);
       this.ws = ws;
 
       const fail = (err) => {
