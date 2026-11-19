@@ -14,8 +14,8 @@
  */
 
 const { EventEmitter } = require('node:events');
+const https = require('node:https');
 const WebSocket = require('ws');
-const { ProxyAgent, fetch: undiciFetch } = require('undici');
 const { HttpsProxyAgent } = require('https-proxy-agent');
 
 const SONIOX_WS_URL = 'wss://stt-rt.soniox.com/transcribe-websocket';
@@ -27,6 +27,8 @@ const CONTROL_TOKENS = new Set(['<end>', '<fin>']);
  * "ISP blocks api.soniox.com" (observed both within 24h). Try direct first;
  * on failure fall back to local proxy candidates (nekobox defaults), cache
  * the working route for 5 minutes, re-probe afterwards.
+ * Uses node https + HttpsProxyAgent (the undici package crashes inside
+ * Electron's main process).
  */
 const PROXY_CANDIDATES = [
   ...(process.env.VT_PROXY ? process.env.VT_PROXY.split(',').map((s) => s.trim()).filter(Boolean) : []),
@@ -40,22 +42,35 @@ function routeFresh() {
   return activeRoute.proxy !== undefined && Date.now() - activeRoute.at < ROUTE_TTL_MS;
 }
 
-async function attemptFetch(url, options, proxyUrl, timeoutMs = 8000) {
-  const dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : undefined;
-  const signal = AbortSignal.timeout(timeoutMs);
-  const res = await undiciFetch(url, {
-    ...options,
-    dispatcher,
-    signal,
+function httpsRequest(urlStr, options, proxyUrl, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const req = https.request({
+      hostname: u.hostname,
+      port: u.port || 443,
+      path: u.pathname + u.search,
+      method: options.method || 'GET',
+      headers: options.headers || {},
+      agent: proxyUrl ? new HttpsProxyAgent(proxyUrl) : undefined,
+    }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, text: body }));
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`timeout after ${timeoutMs}ms`)));
+    req.on('error', reject);
+    if (options.body) req.write(options.body);
+    req.end();
   });
-  return res;
 }
 
-async function routedFetch(url, options = {}) {
-  if (routeFresh()) return attemptFetch(url, options, activeRoute.proxy);
+async function routedRequest(url, options = {}) {
+  const attempt = (proxyUrl, timeoutMs) => httpsRequest(url, options, proxyUrl, timeoutMs);
+  if (routeFresh()) return attempt(activeRoute.proxy, 10000);
   let directErr;
   try {
-    const res = await attemptFetch(url, options, null, 5000);
+    const res = await attempt(null, 5000);
     activeRoute = { proxy: null, at: Date.now() };
     return res;
   } catch (err) {
@@ -63,13 +78,17 @@ async function routedFetch(url, options = {}) {
   }
   for (const proxy of PROXY_CANDIDATES) {
     try {
-      const res = await attemptFetch(url, options, proxy, 8000);
+      const res = await attempt(proxy, 8000);
       activeRoute = { proxy, at: Date.now() };
       console.log(`[vt] soniox route via proxy ${proxy} (direct failed: ${directErr.message})`);
       return res;
     } catch { /* try next candidate */ }
   }
   throw directErr;
+}
+
+function parseJson(text, fallback) {
+  try { return JSON.parse(text); } catch { return fallback; }
 }
 
 /** Current proxy route for the websocket (null = direct). */
@@ -82,7 +101,7 @@ function activeProxyUrl() {
  * websocket transcription (same request body as the plugin's /realtime-key).
  */
 async function getTemporaryApiKey(masterKey) {
-  const res = await routedFetch(`${SONIOX_API_BASE}/auth/temporary-api-key`, {
+  const res = await routedRequest(`${SONIOX_API_BASE}/auth/temporary-api-key`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${masterKey}`,
@@ -95,8 +114,8 @@ async function getTemporaryApiKey(masterKey) {
       max_session_duration_seconds: 30 * 60,
     }),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
+  const data = parseJson(res.text, {});
+  if (res.status < 200 || res.status >= 300) {
     throw new Error(data?.message || data?.error?.message || `Soniox key exchange failed (${res.status})`);
   }
   if (!data.api_key) throw new Error('Soniox returned no temporary api_key');
@@ -106,14 +125,13 @@ async function getTemporaryApiKey(masterKey) {
 /** Quick connectivity/validity probe for the settings window. */
 async function validateKey(masterKey) {
   const tempKey = await getTemporaryApiKey(masterKey);
-  const res = await routedFetch(`${SONIOX_API_BASE}/models`, {
+  const res = await routedRequest(`${SONIOX_API_BASE}/models`, {
     headers: { Authorization: `Bearer ${tempKey}` },
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
+  const data = parseJson(res.text, {});
+  if (res.status < 200 || res.status >= 300) {
     throw new Error(data?.message || `Soniox /models failed (${res.status})`);
   }
-  const data = await res.json();
   const models = (data.models || []).map((m) => m.id).filter(Boolean);
   return { ok: true, models };
 }
