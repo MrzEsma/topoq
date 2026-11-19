@@ -12,6 +12,7 @@
     overflow: hidden;
     -webkit-app-region: no-drag;
     user-select: none;
+    touch-action: none; /* keep touch drags as pointer events — no scroll/gesture stealing */
   }
   /* Compact static rounded-square button: opaque window, NO transparency, NO
      scaling, NO glow, NO animation — same box in every state. */
@@ -26,6 +27,7 @@
     background: linear-gradient(145deg, #7c6cf0, #5a4bd8);
     border: 1.5px solid rgba(255,255,255,.28);
     position: relative;
+    touch-action: none;
   }
   #btn svg { width: 52%; height: 52%; fill: #fff; }
 
@@ -67,47 +69,48 @@ window.vt.onState((state, msg) => {
 });
 
 /* ------------------------------------------------- click / drag --------- */
-let pressX = 0, pressY = 0, dragging = false;
+// Drag is driven by POINTER EVENT COORDINATES (works identically for mouse
+// and touch — touch never moves the OS mouse cursor, so cursor-tracking
+// drags are touch-dead). We accumulate deltas between successive pointer
+// events; the window follows the accumulated travel.
+let pressX = 0, pressY = 0, lastX = 0, lastY = 0, dragDX = 0, dragDY = 0, dragging = false, pressed = false;
 
 btn.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
-  pressX = e.clientX; pressY = e.clientY; dragging = false;
-  try { btn.setPointerCapture(e.pointerId); } catch { /* synthetic/touch pointers */ }
+  if (e.button !== 0 && e.pointerType === 'mouse') return;
+  pressX = lastX = e.clientX; pressY = lastY = e.clientY;
+  dragDX = 0; dragDY = 0; dragging = false; pressed = true;
+  try { btn.setPointerCapture(e.pointerId); } catch { /* synthetic pointers */ }
 });
 btn.addEventListener('pointermove', (e) => {
-  const captured = btn.hasPointerCapture && btn.hasPointerCapture(e.pointerId);
-  if (!captured && e.buttons !== 1) return; // not our drag
-  if (!dragging && (Math.abs(e.clientX - pressX) > 5 || Math.abs(e.clientY - pressY) > 5)) {
+  if (!pressed) return; // hover without a press
+  if (!dragging) {
+    if (Math.abs(e.clientX - pressX) <= 5 && Math.abs(e.clientY - pressY) <= 5) return;
     dragging = true;
     window.vt.dragStart();
   }
+  dragDX += e.clientX - lastX;
+  dragDY += e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  window.vt.dragMove(dragDX, dragDY);
 });
-btn.addEventListener('pointerup', (e) => {
-  if (e.button !== 0) return;
+const endDrag = (wasDrag) => {
+  pressed = false;
   if (dragging) {
     dragging = false;
     window.vt.dragEnd();
-  } else {
+  } else if (wasDrag === false) {
     window.vt.toggle();
   }
+};
+btn.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  endDrag(dragging);
 });
 // If the pointer is cancelled or capture is lost mid-drag (touch, alt-tab),
-// end the drag — otherwise the button would stick to the cursor forever.
-// NOTE: no 'blur' handler here — this window NEVER receives focus by design
-// (WS_EX_NOACTIVATE), so Chromium blur events during clicks would kill
-// every drag before it starts.
-btn.addEventListener('pointercancel', () => {
-  if (dragging) {
-    dragging = false;
-    window.vt.dragEnd();
-  }
-});
-btn.addEventListener('lostpointercapture', () => {
-  if (dragging) {
-    dragging = false;
-    window.vt.dragEnd();
-  }
-});
+// end the drag — otherwise the drag would stick. NOTE: no 'blur' handler —
+// this window NEVER receives focus by design (WS_EX_NOACTIVATE).
+btn.addEventListener('pointercancel', () => endDrag(true));
+btn.addEventListener('lostpointercapture', () => endDrag(true));
 btn.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   window.vt.contextMenu();

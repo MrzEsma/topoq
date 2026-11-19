@@ -425,26 +425,27 @@ function registerIpc() {
   ipcMain.on('vt:drag-start', () => {
     if (!buttonWin || buttonWin.isDestroyed()) return;
     dragging = true;
-    dragOrigin = { cur: screen.getCursorScreenPoint(), pos: buttonWin.getPosition() };
-    const step = () => {
-      if (!dragging || !buttonWin || buttonWin.isDestroyed()) return;
-      const cur = screen.getCursorScreenPoint();
-      const clamped = clampToWorkArea(
-        dragOrigin.pos[0] + cur.x - dragOrigin.cur.x,
-        dragOrigin.pos[1] + cur.y - dragOrigin.cur.y,
-        screen.getPrimaryDisplay().workArea
-      );
-      // setBounds (not setPosition): repositioning a transparent frameless
-      // window on Windows grows it a few px each call — pin width/height
-      // explicitly every frame so it can never accumulate. Position is
-      // clamped to the work area so the button can NEVER be dragged off-screen.
-      buttonWin.setBounds({ x: clamped.x, y: clamped.y, width: BUTTON_SIZE, height: BUTTON_SIZE });
-      setTimeout(step, 16);
-    };
-    step();
-    // safety: a lost pointerup would make the button follow the cursor forever
+    dragOrigin = buttonWin.getPosition();
+    // safety: a lost pointerup would leave the drag active forever
     clearTimeout(dragSafety);
     dragSafety = setTimeout(() => { dragging = false; }, 30000);
+  });
+
+  // Position updates come from the RENDERER's pointer-event deltas — the OS
+  // mouse cursor never moves during TOUCH input, so cursor-tracking drags
+  // were touch-dead. Pointer-event deltas are mouse/touch/touchpad agnostic.
+  ipcMain.on('vt:drag-move', (_e, dx, dy) => {
+    if (!dragging || !buttonWin || buttonWin.isDestroyed()) return;
+    const clamped = clampToWorkArea(
+      dragOrigin[0] + dx,
+      dragOrigin[1] + dy,
+      screen.getPrimaryDisplay().workArea
+    );
+    // setBounds (not setPosition): repositioning frameless windows on Windows
+    // can grow them a few px per call — pin width/height explicitly so it can
+    // never accumulate. Position is clamped so the button can never leave
+    // the screen.
+    buttonWin.setBounds({ x: clamped.x, y: clamped.y, width: BUTTON_SIZE, height: BUTTON_SIZE });
   });
 
   ipcMain.on('vt:drag-end', () => {
