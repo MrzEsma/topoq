@@ -40,7 +40,7 @@ function makeNonActivating(win) {
 
 const APP_DIR = __dirname;
 const ICON_PATH = path.join(APP_DIR, 'assets', 'icon.png');
-const BUTTON_SIZE = 62;
+const BUTTON_SIZE = 40; // compact — must stay unobtrusive; no size/glow animations in button.html
 
 // Pin userData to a stable folder regardless of the executable name
 // (Electron derives it from package.json "name" in dev).
