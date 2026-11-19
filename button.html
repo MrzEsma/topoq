@@ -8,23 +8,22 @@
   html, body {
     width: 100%;
     height: 100%;
-    background: transparent;
+    background: #5f4fd6; /* matches the window backgroundColor (opaque) */
     overflow: hidden;
     -webkit-app-region: no-drag;
     user-select: none;
   }
-  /* Compact static button: NO scaling, NO growing glow, NO animation —
-     the element must occupy exactly the same box in every state. */
+  /* Compact static rounded-square button: opaque window, NO transparency, NO
+     scaling, NO glow, NO animation — same box in every state. */
   #btn {
     width: 100%;
     height: 100%;
-    border-radius: 50%;
+    border-radius: 28%;
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     background: linear-gradient(145deg, #7c6cf0, #5a4bd8);
-    box-shadow: 0 2px 5px rgba(60, 40, 180, .35);
     border: 1.5px solid rgba(255,255,255,.28);
     position: relative;
   }

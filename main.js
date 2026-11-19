@@ -160,8 +160,13 @@ function createButtonWindow() {
     x: pos.x,
     y: pos.y,
     frame: false,
-    transparent: true,
-    thickFrame: false, // WS_THICKFRAME is the root of transparent-window growth on Windows
+    // OPAQUE on purpose: transparent windows on this machine intermittently
+    // stop delivering mouse input at the Chromium HWND->renderer hop (clicks
+    // pass through while painted). An opaque rounded-square button has none
+    // of the layered-window input/compositing paths — input is always solid.
+    transparent: false,
+    backgroundColor: '#5f4fd6',
+    thickFrame: false,
     resizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -170,7 +175,7 @@ function createButtonWindow() {
     focusable: true, // must stay focusable for mouse input on Windows; see makeNonActivating()
     hasShadow: false,
     show: false,
-    useContentSize: true, // phantom-border inflation makes outer size lie
+    useContentSize: true,
     webPreferences: {
       preload: path.join(APP_DIR, 'button-preload.js'),
       contextIsolation: true,
