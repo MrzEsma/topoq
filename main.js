@@ -126,6 +126,7 @@ function createButtonWindow() {
     y: Math.min(pos.y, workArea.y + workArea.height - BUTTON_SIZE),
     frame: false,
     transparent: true,
+    thickFrame: false, // WS_THICKFRAME is the root of transparent-window growth on Windows
     resizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -134,6 +135,7 @@ function createButtonWindow() {
     focusable: true, // must stay focusable for mouse input on Windows; see makeNonActivating()
     hasShadow: false,
     show: false,
+    useContentSize: true, // phantom-border inflation makes outer size lie
     webPreferences: {
       preload: path.join(APP_DIR, 'button-preload.js'),
       contextIsolation: true,
@@ -141,6 +143,21 @@ function createButtonWindow() {
     },
   });
   makeNonActivating(buttonWin);
+  // Watchdog: transparent frameless windows on Windows GROW (mostly in height)
+  // on reposition (Electron bug family). Correct ANY drift ≥1px, and also poll
+  // periodically — growth can settle in after the resize events stop flowing.
+  const pinButtonSize = (why) => {
+    if (!buttonWin || buttonWin.isDestroyed()) return;
+    const [w, h] = buttonWin.getContentSize();
+    if (w !== BUTTON_SIZE || h !== BUTTON_SIZE) {
+      const [x, y] = buttonWin.getPosition();
+      buttonWin.setBounds({ x, y, width: BUTTON_SIZE, height: BUTTON_SIZE });
+      console.log(`[vt] size pinned ${w}x${h} -> ${BUTTON_SIZE}x${BUTTON_SIZE} (${why})`);
+    }
+  };
+  buttonWin.on('resize', () => pinButtonSize('resize-event'));
+  buttonWin._pinTimer = setInterval(() => pinButtonSize('poll'), 500);
+  buttonWin.on('closed', () => clearInterval(buttonWin._pinTimer));
   buttonWin.setAlwaysOnTop(true, 'screen-saver');
   buttonWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   buttonWin.loadFile(path.join(APP_DIR, 'button.html'));
@@ -379,10 +396,12 @@ function registerIpc() {
     const step = () => {
       if (!dragging || !buttonWin || buttonWin.isDestroyed()) return;
       const cur = screen.getCursorScreenPoint();
-      buttonWin.setPosition(
-        dragOrigin.pos[0] + cur.x - dragOrigin.cur.x,
-        dragOrigin.pos[1] + cur.y - dragOrigin.cur.y
-      );
+      const x = dragOrigin.pos[0] + cur.x - dragOrigin.cur.x;
+      const y = dragOrigin.pos[1] + cur.y - dragOrigin.cur.y;
+      // setBounds (not setPosition): repositioning a transparent frameless
+      // window on Windows grows it a few px each call — pin width/height
+      // explicitly every frame so it can never accumulate.
+      buttonWin.setBounds({ x, y, width: BUTTON_SIZE, height: BUTTON_SIZE });
       setTimeout(step, 16);
     };
     step();
