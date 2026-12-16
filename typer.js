@@ -73,7 +73,7 @@ function sendEvents(events) {
   if (injected === 0) {
     throw new Error(
       'SendInput blocked — focused window is probably running as administrator (UIPI). ' +
-        'Run VoiceTyper elevated or dictate into a non-elevated window.'
+        'Run Topoq elevated or dictate into a non-elevated window.'
     );
   }
   if (injected !== events.length) {

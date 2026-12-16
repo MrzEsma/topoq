@@ -1,5 +1,5 @@
 Agent guide for this repo: **read `CLAUDE.md` first** — it is the complete,
-current handoff (what works, the Soniox wire contract, hard invariants that
+current handoff (the offline Shenava/tinyasr pipeline, hard invariants that
 broke the app once, and the test harness in `scripts/testing/`).
 
 Quick rules:

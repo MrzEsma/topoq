@@ -1,142 +1,91 @@
-# VoiceTyper — agent handoff / project guide
+# Topoq (تپق) — agent handoff
 
-Local Windows app: a small always-on-top floating mic button. Tap it and speak —
-your speech is transcribed **in real time** into whatever text input currently
-has keyboard focus (any app), via Soniox realtime STT. Persian-first (`fa`
-language hint), English optional. Built 2026-11-18/19 by Claude Code for
-@MrzEsma on their Windows 11 laptop ( touchscreen, 125% DPI scaling ).
+Local Windows tray app with a 40×40 always-on-top floating microphone button.
+Speech is recognized fully offline with selectable Shenava Rizeh v1.5/v1.6 through tinyasr
+WebAssembly, then typed into the currently focused control with Win32
+`SendInput`.
 
-## Status: WORKING (verified end-to-end 2026-11-19)
+## Current status
 
-All of the following were verified **inside the running Electron app**, with
-log evidence (see `scripts/testing/` to re-run the same verification):
+Verified inside Electron on 2026-12-16:
 
-- Session opens and **stays** recording (temp key → websocket → tokens)
-- Mic capture via MediaRecorder (webm/opus) streams to Soniox
-- Real acoustic speech (played through speakers, heard by the real mic) was
-  transcribed live; final tokens received
-- The typing engine injected the complete final sentence into the foreground
-  window via `SendInput`
-- Tap toggles recording; drag moves the button (mouse + touch, JS-delta drag)
+- Both Shenava TZF models, Silero VAD, and `tinyasr.wasm` load locally.
+- Model load completed in about 0.5 seconds on this laptop.
+- The microphone path produces 16 kHz mono `Float32Array` chunks.
+- Recording remains stable, stops cleanly, and real OS taps work.
+- Real Persian speech produced transcript events and reached `Typer.syncTo()`.
+- No network, API key, proxy, Soniox package, or GPU is required.
 
-## Run / develop
+## Run and test
 
-```bash
-npm install          # electron, ws, koffi, https-proxy-agent@5 (CJS pin!)
-npm run gen-icon     # regenerates assets/icon.png + icon.ico
-npm start            # dev run
-VT_DEBUG_WS=1 npm start   # logs every Soniox websocket frame + typer activity
-npx electron selftest.js  # typing-engine selftest (own window, no mic needed)
+```powershell
+npm install
+npm start
+npx electron selftest.js
+
+# In-app acceptance
+npx electron . --remote-debugging-port=9222
+node scripts/testing/e2e-in-app.cjs
 ```
 
-- Config + Soniox key: `%APPDATA%\VoiceTyper\config.json` (key is the
-  BeTeam **tenant** Soniox key taken from the Titan pod PVC at the owner's
-  request — NOT the control-plane master key, which must stay in-cluster).
-- Desktop shortcut: `تایپ صوتی` (created; regenerate via temp-ASCII-name +
-  .NET rename — see gotchas). Startup toggle lives in the tray menu.
+Always verify changes inside Electron. See `scripts/testing/README.md`.
 
-## Architecture (5 files, keep it this small)
+## Architecture
 
-| file | role |
+| File | Role |
 |---|---|
-| `main.js` | button window (opaque 40px, always-on-top, `WS_EX_NOACTIVATE`), tray, settings window, recording state machine, throttled transcript→typing, network route cache consumer |
-| `soniox.js` | temp-key exchange + realtime websocket session + transcript buffer; **auto network routing** (direct → local proxies) |
-| `typer.js` | `SendInput` KEYEVENTF_UNICODE typing + backspace-only correction of text the app itself typed |
-| `button.html` | floating button UI + MediaRecorder capture + click/drag gesture logic (all in one file, no framework) |
-| `settings.html` / `*-preload.js` | settings UI (API key, languages) + contextBridge preloads |
+| `main.js` | Window/tray lifecycle, local engine assets IPC, recording state, transcript throttling, `Typer` orchestration |
+| `button.html` | Floating UI, microphone capture, AudioWorklet resampling, worker lifecycle, transcript assembly |
+| `button-preload.js` | Narrow IPC bridge between renderer and main |
+| `tinyasr-worker.js` | tinyasr WASM bindings and streaming session |
+| `typer.js` | Unicode `SendInput` typing and provisional-text correction |
+| `settings.html` | Offline model and language selection |
+| `assets/shenava/` | TZF model, Silero VAD, and tinyasr WASM |
 
-Data flow: `pointer tap → ipc vt:toggle → main: temp key → WS open → vt:mic-start
-→ MediaRecorder chunks → ipc vt:audio → ws binary frames → tokens (interim +
-final) → LiveTranscriptBuffer semantics (committed+provisional) → throttled
-Typer.syncTo() → keystrokes into the focused input`.
+Data flow:
 
-## The Soniox wire contract (do not deviate without testing)
+`tap → main connecting → renderer getUserMedia → AudioWorklet 16 kHz PCM →
+tinyasr worker → commit/partial word events → renderer text assembly → IPC →
+main throttle → Typer.syncTo() → focused Windows control`.
 
-Exactly mirrors what the CloudCLI UI (`cloudcli-plugin-soniox` on Titan) does:
+## Recognition behavior
 
-1. `POST https://api.soniox.com/v1/auth/temporary-api-key` with the master/
-   tenant key → single-use temp key (60 s).
-2. `wss://stt-rt.soniox.com/transcribe-websocket`; **first frame (text)** =
-   `{api_key, model:"stt-rt-v5", audio_format:"auto", language_hints,
-   language_hints_strict:false, enable_endpoint_detection:true}`
-3. Audio = binary frames of **MediaRecorder `audio/webm;codecs=opus`** chunks.
-   `audio_format:"auto"` — the server auto-detects the container.
-4. Keepalive every 5 s: `{"type":"keepalive"}` — NOT `{"keep_alive":true}`
-   (that's the TTS class format; the STT server answers *"Control request
-   type is invalid"* and it must be treated as fatal for the session).
-5. Results: `{"tokens":[{text, is_final, start_ms…}]}`; control tokens
-   `<end>`/`<fin>` are ignored. Interims replace wholesale; finals accumulate.
+- The model supports Persian and English; config defaults to `['fa']`.
+- AudioWorklet downsamples the device's native rate to 16 kHz and emits about
+  40 ms per chunk.
+- Renderer transcript = committed words + current open words + current tail.
+- Commit events bypass the 250 ms typing throttle; partial events are throttled.
+- Stop keeps the session alive while `tinyasr_session_finish()` flushes final
+  events, shows the connecting/finalizing state, and has an 8 second safety timeout.
 
-## Network routing (Iran reality)
+## Hard Windows invariants
 
-Direct reachability of `api.soniox.com` from this ISP **flips day to day**.
-`soniox.js` routes automatically: try direct (5 s timeout) → fall back to
-`http://127.0.0.1:2080` then `:2081` (nekobox defaults; override with
-`VT_PROXY=url1,url2`), caches the working route for 5 min. Both the HTTPS
-key exchange and the websocket use the active route.
+Every item below fixed a real regression. Do not change casually.
 
-## Hard invariants (each one broke the app once — never regress these)
+1. Button window stays `focusable: true`; apply `WS_EX_NOACTIVATE` with koffi.
+   Electron `focusable:false` breaks mouse input on this system.
+2. Keep the button window opaque. `transparent:true` caused intermittent input
+   loss and size drift.
+3. Drag uses absolute pointer deltas and main-process `setBounds` with a pinned
+   40×40 size. Mouse uses `screenX/screenY`; real touch on this Windows device
+   must reconstruct the desktop point as `window.screenX/Y + clientX/Y` because
+   Chromium reports touch screen coordinates as client coordinates. Do not use
+   client deltas alone (moving-window feedback) or OS cursor polling (touch-dead).
+4. Keep the size watchdog, but never run it during an active drag; frameless
+   Windows drift after repositioning and competing corrections cause jitter.
+5. The koffi `INPUT` struct in `typer.js` must remain 40 bytes.
+6. External click tools must call `SetProcessDPIAware()`; display scale is 125%.
+7. Test dependency/runtime changes inside Electron, never only plain Node.
 
-1. **Button window: `focusable: true` + `WS_EX_NOACTIVATE` set at runtime via
-   koffi.** Electron's `focusable:false` silently kills ALL mouse input on
-   Windows; plain focusable:true steals focus from the app being dictated
-   into (the whole point of the product).
-2. **Opaque window, never `transparent: true`.** Transparent overlay windows
-   on this machine intermittently stop delivering mouse input at the
-   Chromium HWND→renderer hop (per-instance flakiness) and grow a few px per
-   reposition. The rounded-square look is CSS only.
-3. **Drag = JS pointer-event deltas** (renderer accumulates, main applies via
-   `setBounds` with pinned size, clamped to the work area). Touch never moves
-   the OS mouse cursor, so any cursor-tracking drag is touch-dead. Known
-   limitation: ~1-2 frames of trail on fast touch drags. **Dead ends, do not
-   retry:** injected `WM_NCLBUTTONDOWN`/`WM_SYSCOMMAND` (Chromium swallows
-   them), `-webkit-app-region: drag` (eats ALL input incl. taps; also dead on
-   NOACTIVATE windows), window blur as drag-killer (fires on our own
-   non-focused window and kills every drag).
-4. **CJS-only dependencies.** `undici@8` crashes Electron main on require;
-   `https-proxy-agent@9` is ESM-only (Node 22 CLI loads it fine — Electron
-   dies at boot). Hence the `@5` pin. **Always test dependency changes inside
-   Electron, not plain node.**
-5. **koffi `INPUT` struct must be 40 bytes** (union sized by MOUSEINPUT) or
-   `SendInput` returns 0. The typing engine is verified by `selftest.js`.
-6. **External test tooling must call `SetProcessDPIAware()`** — this display
-   is 125% (physical = DIP × 1.25). Every "it's broken" that turned out to be
-   a coordinate mismatch came from ignoring this.
-7. Size watchdog pins the window to 40×40 (resize-event + 250 ms poll) —
-   frameless windows on Windows drift a few px per reposition; keep it.
+## Configuration
 
-## Testing harness (`scripts/testing/`)
+`%APPDATA%\VoiceTyper\config.json` remains the compatibility data path after the
+Topoq rename. It contains model/language selection, startup choice, button
+position, and visibility. Old `apiKey` and `model` fields are removed on startup.
+No credential is used or stored by the current app.
 
-| script | what it does |
-|---|---|
-| `target-form.ps1` | shows a focused WinForms textbox for N seconds, dumps its text to a file — the E2E typing target |
-| `make-speech.ps1` | writes a 16 kHz mono WAV of English TTS (`vt-speech.wav`) |
-| `click.cjs` | DPI-aware real click at physical coordinates (SendInput) |
-| `stt-standalone.cjs` | full Soniox round-trip outside the app: temp key → WS → stream the WAV → prints recognized text. Validates key/route/network in isolation |
-| `e2e-in-app.cjs` | THE acceptance test, inside the running app (needs `--remote-debugging-port=9222`): toggle via CDP → recording stays red → mic chunks flow → (optional `VT_DEBUG_WS` log) |
-| `speaker-e2e.ps1` + flow | plays speech through the speakers while recording — the real-mic acoustic path; verify tokens + `[vt-typer]` log lines |
+## Licensing
 
-Re-verify after any change: `npx electron selftest.js` (typing), then
-`stt-standalone.cjs` (network/STT), then the in-app E2E.
-
-## Known limitations / backlog (fair game for the next agent)
-
-- Touch drag trails the finger slightly (see invariant 3). Ideas not yet
-  tried: dedicated drag-strip window (activatable + app-region, auto
-  focus-restore to previous foreground), or accept as-is.
-- 30-minute max session (Soniox temp-key cap) — auto-restart mid-session.
-- No push-to-talk / hold-to-talk mode; no global hotkey.
-- `cmd.exe` legacy consoles don't accept UNICODE keystrokes well; elevated
-  (admin) target windows need the app elevated (UIPI).
-- Settings UI has key + languages only; no proxy override field, no model
-  picker, no first-class installer (electron-builder NSIS is the natural
-  next step — see `MrzEsma/cloudcli-desktop` for a working example).
-- Error surfacing is a Windows toast; a small status bubble near the button
-  would be nicer.
-
-## Repo facts
-
-- git repo of its own (no remote yet — `gh` is authed as MrzEsma if the owner
-  wants it pushed).
-- UI copy is Persian; keep it that way.
-- `README.md` is the Persian user-facing doc; this file is the agent doc.
+Bundled tinyasr and Shenava artifacts are GPL-3.0-or-later. The app package is
+therefore GPL-3.0-or-later; keep `LICENSE` and the upstream references in
+`README.md` with distributions.

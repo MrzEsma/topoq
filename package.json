@@ -1,8 +1,8 @@
 {
-  "name": "voice-typer",
-  "productName": "VoiceTyper",
+  "name": "topoq",
+  "productName": "Topoq",
   "version": "0.1.0",
-  "description": "دکمه شناور تایپ صوتی — dictation into any text input via Soniox realtime STT",
+  "description": "Topoq (تپق), offline Persian dictation for Windows with Shenava Rizeh and tinyasr",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -10,13 +10,11 @@
     "test:typer": "node scripts/test-typer.cjs"
   },
   "author": "Raitop",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "devDependencies": {
     "electron": "^33.2.0"
   },
   "dependencies": {
-    "https-proxy-agent": "^5.0.1",
-    "koffi": "^2.9.0",
-    "ws": "^8.18.0"
+    "koffi": "^2.9.0"
   }
 }

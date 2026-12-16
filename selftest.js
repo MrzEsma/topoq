@@ -1,7 +1,7 @@
 // Self-contained E2E test of the typing engine, run with:  npx electron selftest.js
 //
 // Opens a real window with a textarea, focuses it, drives the Typer through
-// the same interim→final correction sequence a live Soniox session produces,
+// the same interim→final correction sequence a live ASR session produces,
 // then reads the textarea back and compares. Exits 0 on pass, 1 on fail.
 'use strict';
 
@@ -12,7 +12,7 @@ const { Typer } = require('./typer');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const HTML = `<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
-<title>VoiceTyper selftest</title>
+<title>Topoq selftest</title>
 <style>body{font-family:Tahoma,sans-serif;padding:24px;background:#f6f6fb}
 textarea{width:100%;height:120px;font-size:20px;padding:10px;border:2px solid #7c6cf0;border-radius:8px}
 #status{margin-top:12px;font-size:14px;color:#555}</style></head>
@@ -36,7 +36,7 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({
     width: 640,
     height: 340,
-    title: 'VoiceTyper selftest',
+    title: 'Topoq selftest',
     show: false,
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false },

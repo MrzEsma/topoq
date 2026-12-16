@@ -13,9 +13,7 @@ const {
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
-const os = require('node:os');
 const koffi = require('koffi');
-const { getTemporaryApiKey, validateKey, SonioxRealtimeSession } = require('./soniox');
 const { Typer } = require('./typer');
 
 // Electron's `focusable: false` on Windows breaks mouse input delivery.
@@ -40,20 +38,32 @@ function makeNonActivating(win) {
 
 const APP_DIR = __dirname;
 const ICON_PATH = path.join(APP_DIR, 'assets', 'icon.png');
+const ENGINE_WASM_PATH = path.join(APP_DIR, 'assets', 'shenava', 'tinyasr.wasm');
+const ENGINE_VAD_PATH = path.join(APP_DIR, 'assets', 'shenava', 'silero_vad.onnx');
+const ENGINE_MODELS = {
+  'shenava-rizeh-v1.5': {
+    id: 'shenava-rizeh-v1.5',
+    name: 'Shenava Rizeh v1.5',
+    path: path.join(APP_DIR, 'assets', 'shenava', 'shenava-rizeh-v1.5.tzf'),
+  },
+  'shenava-rizeh-v1.6': {
+    id: 'shenava-rizeh-v1.6',
+    name: 'Shenava Rizeh v1.6',
+    path: path.join(APP_DIR, 'assets', 'shenava', 'shenava-rizeh-v1.6.tzf'),
+  },
+};
+const DEFAULT_MODEL_ID = 'shenava-rizeh-v1.6';
 const BUTTON_SIZE = 40; // compact — must stay unobtrusive; no size/glow animations in button.html
 
 // Pin userData to a stable folder regardless of the executable name
 // (Electron derives it from package.json "name" in dev).
-app.setAppUserModelId('ir.raitop.voicetyper');
+app.setAppUserModelId('ir.raitop.topoq');
 app.setPath('userData', path.join(app.getPath('appData'), 'VoiceTyper'));
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
-// Same convention as the CloudCLI soniox plugin — reuse its key if present.
-const PLUGIN_CONFIG_FALLBACK = path.join(os.homedir(), '.claude-code-ui', 'soniox-config.json');
 
 const DEFAULT_CONFIG = {
-  apiKey: '',
   languageHints: ['fa'],
-  model: 'stt-rt-v5',
+  modelId: DEFAULT_MODEL_ID,
   updateIntervalMs: 250,
   autostart: false,
   buttonPos: null,
@@ -65,6 +75,11 @@ let buttonWin = null;
 let settingsWin = null;
 let tray = null;
 let session = null;
+let engineReady = false;
+let startRequested = false;
+let stopping = false;
+let stopResolve = null;
+const engineAssets = new Map();
 const typer = new Typer();
 let state = 'idle'; // idle | connecting | recording | error
 let lastStateMsg = '';
@@ -74,6 +89,7 @@ let pendingTimer = null;
 let dragging = false;
 let dragSafety = null;
 let dragOrigin = null;
+let lastDragPosition = null;
 let savePosTimer = null;
 
 function loadConfig() {
@@ -85,13 +101,9 @@ function loadConfig() {
   if (!Array.isArray(merged.languageHints) || merged.languageHints.length === 0) {
     merged.languageHints = ['fa'];
   }
-  // Fallback: pick up a locally configured CloudCLI soniox key.
-  if (!merged.apiKey) {
-    try {
-      const pluginCfg = JSON.parse(fs.readFileSync(PLUGIN_CONFIG_FALLBACK, 'utf8'));
-      if (pluginCfg.apiKey && !pluginCfg.managed) merged.apiKey = pluginCfg.apiKey;
-    } catch { /* not configured */ }
-  }
+  if (!ENGINE_MODELS[merged.modelId]) merged.modelId = DEFAULT_MODEL_ID;
+  delete merged.apiKey;
+  delete merged.model;
   return merged;
 }
 
@@ -123,13 +135,23 @@ function clampToWorkArea(x, y, workArea) {
 }
 
 function pinButtonSize(why) {
-  if (!buttonWin || buttonWin.isDestroyed()) return;
+  if (dragging || !buttonWin || buttonWin.isDestroyed()) return;
   const [w, h] = buttonWin.getContentSize();
   if (w !== BUTTON_SIZE || h !== BUTTON_SIZE) {
     const [x, y] = buttonWin.getPosition();
     buttonWin.setBounds({ x, y, width: BUTTON_SIZE, height: BUTTON_SIZE });
     console.log(`[vt] size pinned ${w}x${h} -> ${BUTTON_SIZE}x${BUTTON_SIZE} (${why})`);
   }
+}
+
+function saveButtonPosition(delay = 500) {
+  clearTimeout(savePosTimer);
+  savePosTimer = setTimeout(() => {
+    if (!buttonWin || buttonWin.isDestroyed()) return;
+    const [x, y] = buttonWin.getPosition();
+    config.buttonPos = { x, y };
+    saveConfig();
+  }, delay);
 }
 
 function defaultButtonPos() {
@@ -183,6 +205,7 @@ function createButtonWindow() {
     },
   });
   makeNonActivating(buttonWin);
+  buttonWin.webContents.on('did-start-loading', () => { engineReady = false; });
   // Watchdog: transparent frameless windows on Windows GROW (mostly in height)
   // on reposition (Electron bug family). Correct ANY drift ≥1px, and also poll
   // periodically — growth can settle in after the resize events stop flowing.
@@ -196,13 +219,7 @@ function createButtonWindow() {
     if (!config.buttonHidden) buttonWin.showInactive();
   });
   buttonWin.on('moved', () => {
-    clearTimeout(savePosTimer);
-    savePosTimer = setTimeout(() => {
-      if (!buttonWin || buttonWin.isDestroyed()) return;
-      const [x, y] = buttonWin.getPosition();
-      config.buttonPos = { x, y };
-      saveConfig();
-    }, 500);
+    if (!dragging) saveButtonPosition();
   });
   buttonWin.on('closed', () => { buttonWin = null; });
 }
@@ -218,8 +235,8 @@ function openSettings(notice) {
   }
   settingsWin = new BrowserWindow({
     width: 500,
-    height: 580,
-    title: 'تنظیمات تایپ صوتی',
+    height: 430,
+    title: 'تنظیمات تپق',
     autoHideMenuBar: true,
     resizable: false,
     maximizable: false,
@@ -239,6 +256,40 @@ function openSettings(notice) {
   }
 }
 
+function selectedModel() {
+  return ENGINE_MODELS[config.modelId] || ENGINE_MODELS[DEFAULT_MODEL_ID];
+}
+
+function modelMenuTemplate() {
+  return Object.values(ENGINE_MODELS).map((model) => ({
+    label: model.name,
+    type: 'radio',
+    checked: config.modelId === model.id,
+    click: () => { void selectModel(model.id); },
+  }));
+}
+
+async function selectModel(modelId) {
+  if (!ENGINE_MODELS[modelId] || modelId === config.modelId) return;
+  if (stopping) {
+    const deadline = Date.now() + 8500;
+    while (stopping && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  if (state === 'connecting' || state === 'recording') await stopRecording();
+  config.modelId = modelId;
+  saveConfig();
+  engineReady = false;
+  startRequested = false;
+  setState('idle');
+  if (buttonWin && !buttonWin.isDestroyed()) buttonWin.webContents.reload();
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    settingsWin.webContents.send('settings:model-changed', modelId);
+  }
+  rebuildTrayMenu();
+}
+
 /* ------------------------------------------------------------ recording */
 
 function setState(next, message = '') {
@@ -250,12 +301,12 @@ function setState(next, message = '') {
 }
 
 function applyTranscript(text, hasFinal) {
-  if (state !== 'recording' || !session) return;
+  if ((!stopping && state !== 'recording') || !session) return;
   const now = Date.now();
   const apply = (t) => {
     try {
       typer.syncTo(t);
-      if (process.env.VT_DEBUG_WS) console.log(`[vt-typer] typed up to ${t.length} chars (final=${hasFinal}): "${t.slice(-40)}"`);
+      if (process.env.VT_DEBUG_ASR) console.log(`[vt-typer] typed up to ${t.length} chars (final=${hasFinal}): "${t.slice(-40)}"`);
     } catch (err) {
       console.error('[vt-typer] FAILED:', err.message);
     }
@@ -280,94 +331,76 @@ function applyTranscript(text, hasFinal) {
 
 async function startRecording() {
   if (state === 'connecting' || state === 'recording') return;
-  if (!config.apiKey) {
-    openSettings('برای شروع، کلید API سونیوکس را وارد کنید (console.soniox.com).');
-    notify('تایپ صوتی', 'کلید API سونیوکس تنظیم نشده است — پنجره تنظیمات باز شد.');
-    return;
-  }
+  startRequested = true;
   setState('connecting');
-  let opened = null;
-  try {
-    const tempKey = await getTemporaryApiKey(config.apiKey);
-    opened = new SonioxRealtimeSession({
-      tempKey,
-      model: config.model,
-      languageHints: config.languageHints,
-    });
-    opened.on('text', ({ text, hasFinal }) => applyTranscript(text, hasFinal));
-    opened.on('error', (err) => {
-      console.error('[vt] session error:', err.message);
-      if (session === opened && (state === 'recording' || state === 'connecting')) {
-        stopRecording();
-        notify('تایپ صوتی — خطا', err.message);
-      }
-    });
-    await opened.open();
-    session = opened;
-    typer.begin();
-    lastApplyAt = Date.now();
-    if (buttonWin && !buttonWin.isDestroyed()) buttonWin.webContents.send('vt:mic-start');
-    setState('recording');
-  } catch (err) {
-    console.error('[vt] start failed:', err.message);
-    if (opened) { try { opened.stop(0); } catch { /* ignore */ } }
-    setState('error', err.message);
-    notify('تایپ صوتی — خطا', err.message);
-    setTimeout(() => { if (state === 'error') setState('idle'); }, 2500);
+  if (engineReady && buttonWin && !buttonWin.isDestroyed()) {
+    buttonWin.webContents.send('vt:mic-start', config.languageHints);
   }
 }
 
 async function stopRecording() {
-  const s = session;
-  session = null;
+  if (stopping) return;
+  startRequested = false;
   clearTimeout(pendingTimer);
   pendingTarget = null;
-  if (buttonWin && !buttonWin.isDestroyed()) buttonWin.webContents.send('vt:mic-stop');
-  setState('idle');
-  if (s) {
-    // Best-effort final sync with whatever the server flushed before close.
-    try { typer.syncTo(s.text); } catch (err) { console.error('[vt] final sync failed:', err.message); }
-    try { await s.stop(); } catch { /* ignore */ }
+  if (!session) {
+    if (buttonWin && !buttonWin.isDestroyed()) buttonWin.webContents.send('vt:mic-stop');
+    setState('idle');
+    return;
   }
+  stopping = true;
+  setState('connecting', 'در حال نهایی‌سازی متن…');
+  const activeSession = session;
+  const stopped = new Promise((resolve) => { stopResolve = resolve; });
+  if (buttonWin && !buttonWin.isDestroyed()) buttonWin.webContents.send('vt:mic-stop');
+  await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, 8000))]);
+  stopResolve = null;
+  try { typer.syncTo(activeSession.text); } catch (err) { console.error('[vt] final sync failed:', err.message); }
+  session = null;
+  stopping = false;
+  setState('idle');
 }
 
 /* ----------------------------------------------------------------- tray */
 
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const menu = Menu.buildFromTemplate([
+    { label: 'بازنشانی جای دکمه شناور', click: () => resetButtonPosition() },
+    { label: 'تنظیمات', click: () => openSettings() },
+    { label: 'مدل تشخیص گفتار', submenu: modelMenuTemplate() },
+    {
+      label: 'نمایش دکمه شناور',
+      type: 'checkbox',
+      checked: !config.buttonHidden,
+      click: (item) => {
+        config.buttonHidden = !item.checked;
+        saveConfig();
+        if (item.checked && buttonWin && !buttonWin.isDestroyed()) buttonWin.showInactive();
+        else if (!item.checked && buttonWin && !buttonWin.isDestroyed()) buttonWin.hide();
+      },
+    },
+    {
+      label: 'اجرای خودکار در استارتآپ ویندوز',
+      type: 'checkbox',
+      checked: config.autostart,
+      click: (item) => {
+        config.autostart = item.checked;
+        saveConfig();
+        applyAutostart(item.checked);
+      },
+    },
+    { type: 'separator' },
+    { label: 'خروج', click: () => app.quit() },
+  ]);
+  tray.setContextMenu(menu);
+}
+
 function createTray() {
   const icon = nativeImage.createFromPath(ICON_PATH);
   tray = new Tray(icon);
-  tray.setToolTip('تایپ صوتی — کلیک روی دکمه: شروع/توقف تایپ صوتی');
-  const rebuild = () => {
-    const menu = Menu.buildFromTemplate([
-      { label: 'بازنشانی جای دکمه شناور', click: () => resetButtonPosition() },
-      { label: 'تنظیمات', click: () => openSettings() },
-      {
-        label: 'نمایش دکمه شناور',
-        type: 'checkbox',
-        checked: !config.buttonHidden,
-        click: (item) => {
-          config.buttonHidden = !item.checked;
-          saveConfig();
-          if (item.checked && buttonWin && !buttonWin.isDestroyed()) buttonWin.showInactive();
-          else if (!item.checked && buttonWin && !buttonWin.isDestroyed()) buttonWin.hide();
-        },
-      },
-      {
-        label: 'اجرای خودکار در استارتآپ ویندوز',
-        type: 'checkbox',
-        checked: config.autostart,
-        click: (item) => {
-          config.autostart = item.checked;
-          saveConfig();
-          applyAutostart(item.checked);
-        },
-      },
-      { type: 'separator' },
-      { label: 'خروج', click: () => app.quit() },
-    ]);
-    tray.setContextMenu(menu);
-  };
-  rebuild();
+  tray.setToolTip('تپق — کلیک روی دکمه: شروع/توقف تایپ صوتی');
+  rebuildTrayMenu();
   // Plain tray click only ever SHOWS the button (never hides — hiding from
   // the tray is how users lose the button). Hiding stays in the context menu.
   tray.on('click', () => {
@@ -395,30 +428,82 @@ function applyAutostart(enabled) {
 
 function registerIpc() {
   ipcMain.handle('cfg:get', () => ({
-    apiKeySet: Boolean(config.apiKey),
-    apiKeyPreview: config.apiKey ? `${config.apiKey.slice(0, 5)}…${config.apiKey.slice(-3)}` : '',
     languageHints: config.languageHints,
     autostart: config.autostart,
+    modelId: config.modelId,
+    modelName: selectedModel().name,
+    models: Object.values(ENGINE_MODELS).map(({ id, name }) => ({ id, name })),
+    offline: true,
   }));
 
-  ipcMain.handle('cfg:save', (_e, patch) => {
-    if (typeof patch.apiKey === 'string') {
-      const key = patch.apiKey.trim();
-      if (key) config.apiKey = key;
-      else if (patch.clearApiKey) config.apiKey = '';
-    }
+  ipcMain.handle('cfg:save', async (_e, patch) => {
     if (Array.isArray(patch.languageHints) && patch.languageHints.length > 0) {
       config.languageHints = patch.languageHints.filter((l) => typeof l === 'string' && l);
     }
+    const nextModelId = ENGINE_MODELS[patch.modelId] ? patch.modelId : config.modelId;
+    if (nextModelId !== config.modelId) {
+      await selectModel(nextModelId);
+      return { ok: true, modelId: config.modelId };
+    }
     saveConfig();
-    return { ok: true, apiKeySet: Boolean(config.apiKey) };
+    return { ok: true, modelId: config.modelId };
   });
 
-  ipcMain.handle('cfg:test-key', async (_e, key) => {
-    const master = (key || config.apiKey || '').trim();
-    if (!master) throw new Error('کلیدی وارد نشده است.');
-    const result = await validateKey(master);
-    return result;
+  ipcMain.handle('vt:engine-assets', () => {
+    const model = selectedModel();
+    if (!engineAssets.has(model.id)) {
+      engineAssets.set(model.id, {
+        wasm: fs.readFileSync(ENGINE_WASM_PATH),
+        vad: fs.readFileSync(ENGINE_VAD_PATH),
+        model: fs.readFileSync(model.path),
+        modelId: model.id,
+        modelName: model.name,
+      });
+    }
+    return engineAssets.get(model.id);
+  });
+
+  ipcMain.on('vt:engine-ready', (_event, modelId) => {
+    if (modelId !== config.modelId) return;
+    engineReady = true;
+    console.log(`[topoq] ${selectedModel().name} ready`);
+    if (startRequested && state === 'connecting' && buttonWin && !buttonWin.isDestroyed()) {
+      buttonWin.webContents.send('vt:mic-start', config.languageHints);
+    }
+  });
+
+  ipcMain.on('vt:recording-started', () => {
+    if (!startRequested || state !== 'connecting') {
+      if (buttonWin && !buttonWin.isDestroyed()) buttonWin.webContents.send('vt:mic-stop');
+      return;
+    }
+    session = { text: '' };
+    typer.begin();
+    lastApplyAt = Date.now();
+    setState('recording');
+  });
+
+  ipcMain.on('vt:transcript', (_event, payload) => {
+    if (!session || typeof payload?.text !== 'string') return;
+    session.text = payload.text;
+    applyTranscript(payload.text, Boolean(payload.hasFinal));
+  });
+
+  ipcMain.on('vt:recording-stopped', (_event, text) => {
+    if (session && typeof text === 'string') session.text = text;
+    if (stopResolve) stopResolve();
+  });
+
+  ipcMain.on('vt:engine-error', (_event, message) => {
+    console.error('[vt] Shenava error:', message);
+    startRequested = false;
+    stopping = false;
+    session = null;
+    if (stopResolve) stopResolve();
+    stopResolve = null;
+    setState('error', message);
+    notify('تپق — خطا', message);
+    setTimeout(() => { if (state === 'error') setState('idle'); }, 2500);
   });
 
   ipcMain.on('vt:toggle', () => {
@@ -426,29 +511,34 @@ function registerIpc() {
     else void startRecording();
   });
 
-  ipcMain.on('vt:audio', (_e, chunk) => {
-    if (session && state === 'recording') session.addAudio(chunk);
-  });
-
   ipcMain.on('vt:drag-start', () => {
     if (!buttonWin || buttonWin.isDestroyed()) return;
     dragging = true;
     dragOrigin = buttonWin.getPosition();
+    lastDragPosition = dragOrigin;
+    clearTimeout(savePosTimer);
     // safety: a lost pointerup would leave the drag active forever
     clearTimeout(dragSafety);
-    dragSafety = setTimeout(() => { dragging = false; }, 30000);
+    dragSafety = setTimeout(() => {
+      dragging = false;
+      lastDragPosition = null;
+      saveButtonPosition(0);
+    }, 30000);
   });
 
-  // Position updates come from the RENDERER's pointer-event deltas — the OS
-  // mouse cursor never moves during TOUCH input, so cursor-tracking drags
-  // were touch-dead. Pointer-event deltas are mouse/touch/touchpad agnostic.
+  // Position updates come from renderer pointer deltas. Mouse uses absolute
+  // screen coordinates; touch reconstructs them from window + client coords
+  // because Chromium misreports touch screenX/screenY on this Windows device.
   ipcMain.on('vt:drag-move', (_e, dx, dy) => {
     if (!dragging || !buttonWin || buttonWin.isDestroyed()) return;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     const clamped = clampToWorkArea(
-      dragOrigin[0] + dx,
-      dragOrigin[1] + dy,
+      Math.round(dragOrigin[0] + dx),
+      Math.round(dragOrigin[1] + dy),
       screen.getPrimaryDisplay().workArea
     );
+    if (lastDragPosition && clamped.x === lastDragPosition[0] && clamped.y === lastDragPosition[1]) return;
+    lastDragPosition = [clamped.x, clamped.y];
     // setBounds (not setPosition): repositioning frameless windows on Windows
     // can grow them a few px per call — pin width/height explicitly so it can
     // never accumulate. Position is clamped so the button can never leave
@@ -458,7 +548,9 @@ function registerIpc() {
 
   ipcMain.on('vt:drag-end', () => {
     dragging = false;
+    lastDragPosition = null;
     clearTimeout(dragSafety);
+    saveButtonPosition(0);
     // the growth bug fires its last shot right after a drag ends — pin twice
     setTimeout(() => pinButtonSize('post-drag'), 80);
     setTimeout(() => pinButtonSize('post-drag-late'), 600);
@@ -468,6 +560,7 @@ function registerIpc() {
     const menu = Menu.buildFromTemplate([
       { label: 'بازنشانی جای دکمه', click: () => resetButtonPosition() },
       { label: 'تنظیمات', click: () => openSettings() },
+      { label: 'مدل تشخیص گفتار', submenu: modelMenuTemplate() },
       { type: 'separator' },
       { label: 'خروج', click: () => app.quit() },
     ]);
@@ -494,19 +587,11 @@ if (!gotLock) {
     createTray();
     if (config.autostart) applyAutostart(true);
 
-    if (!config.apiKey) {
-      openSettings('خوش آمدید! برای شروع، کلید API سونیوکس را از console.soniox.com بگیرید و اینجا وارد کنید.');
-    }
+    saveConfig();
   });
 
-  app.on('before-quit', async (event) => {
-    if (session) {
-      event.preventDefault();
-      const s = session;
-      session = null;
-      try { await s.stop(200); } catch { /* ignore */ }
-      app.quit();
-    }
+  app.on('before-quit', () => {
+    if (buttonWin && !buttonWin.isDestroyed()) buttonWin.webContents.send('vt:mic-stop');
   });
 
   app.on('window-all-closed', () => {

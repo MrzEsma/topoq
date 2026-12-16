@@ -2,7 +2,7 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
-<title>VoiceTyper</title>
+<title>تپق</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
@@ -50,7 +50,7 @@
 </style>
 </head>
 <body>
-  <div id="btn" title="تایپ صوتی — کلیک: شروع/توقف، درگ: جابه‌جایی، راست‌کلیک: منو">
+  <div id="btn" title="تپق — کلیک: شروع/توقف، درگ: جابه‌جایی، راست‌کلیک: منو">
     <div id="dot"></div>
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/>
@@ -69,12 +69,32 @@ window.vt.onState((state, msg) => {
 });
 
 /* ------------------------------------------------- click / drag --------- */
-// Drag is driven by POINTER EVENT COORDINATES (works identically for mouse
-// and touch — touch never moves the OS mouse cursor, so cursor-tracking
-// drags are touch-dead). We accumulate deltas between successive pointer
-// events; the window follows the accumulated travel.
-let pressX = 0, pressY = 0, lastX = 0, lastY = 0, dragDX = 0, dragDY = 0, dragging = false, pressed = false;
+// Mouse screenX/screenY are absolute, but Chromium on this Windows touch
+// device reports touch screenX/screenY as if they were client coordinates.
+// Reconstruct the touch point from the moving window origin plus client
+// coordinates. Using client coordinates alone creates a feedback loop where
+// each window move cancels part of the finger movement.
+let pressX = 0, pressY = 0, dragDX = 0, dragDY = 0, dragging = false, pressed = false;
+let activePointerId = null;
 let rafPending = false, sentDX = 0, sentDY = 0;
+
+function latestPointerSample(event) {
+  const samples = typeof event.getCoalescedEvents === 'function'
+    ? event.getCoalescedEvents()
+    : [];
+  return samples.length ? samples[samples.length - 1] : event;
+}
+
+function desktopPointerPoint(event) {
+  const point = latestPointerSample(event);
+  if (event.pointerType === 'touch') {
+    return {
+      x: window.screenX + point.clientX,
+      y: window.screenY + point.clientY,
+    };
+  }
+  return { x: point.screenX, y: point.screenY };
+}
 
 // Send drag deltas at most once per animation frame (≤60/s). Touch streams
 // 100+ moves per second — one IPC + setBounds per move queues up and the
@@ -95,24 +115,29 @@ function scheduleDragSend() {
 
 btn.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 && e.pointerType === 'mouse') return;
-  pressX = lastX = e.clientX; pressY = lastY = e.clientY;
+  if (pressed) return;
+  const point = desktopPointerPoint(e);
+  pressX = point.x;
+  pressY = point.y;
   dragDX = 0; dragDY = 0; sentDX = 0; sentDY = 0; dragging = false; pressed = true;
+  activePointerId = e.pointerId;
   try { btn.setPointerCapture(e.pointerId); } catch { /* synthetic pointers */ }
 });
 btn.addEventListener('pointermove', (e) => {
-  if (!pressed) return; // hover without a press
+  if (!pressed || e.pointerId !== activePointerId) return;
+  const point = desktopPointerPoint(e);
+  dragDX = Math.round(point.x - pressX);
+  dragDY = Math.round(point.y - pressY);
   if (!dragging) {
-    if (Math.abs(e.clientX - pressX) <= 5 && Math.abs(e.clientY - pressY) <= 5) return;
+    if (Math.abs(dragDX) <= 5 && Math.abs(dragDY) <= 5) return;
     dragging = true;
     window.vt.dragStart();
   }
-  dragDX += e.clientX - lastX;
-  dragDY += e.clientY - lastY;
-  lastX = e.clientX; lastY = e.clientY;
   scheduleDragSend();
 });
 const endDrag = (wasDrag) => {
   pressed = false;
+  activePointerId = null;
   if (dragging) {
     dragging = false;
     if (dragDX !== sentDX || dragDY !== sentDY) window.vt.dragMove(dragDX, dragDY); // flush last frame synchronously
@@ -122,78 +147,240 @@ const endDrag = (wasDrag) => {
   }
 };
 btn.addEventListener('pointerup', (e) => {
-  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.pointerId !== activePointerId || (e.pointerType === 'mouse' && e.button !== 0)) return;
   endDrag(dragging);
 });
 // If the pointer is cancelled or capture is lost mid-drag (touch, alt-tab),
 // end the drag — otherwise the drag would stick. NOTE: no 'blur' handler —
 // this window NEVER receives focus by design (WS_EX_NOACTIVATE).
-btn.addEventListener('pointercancel', () => endDrag(true));
-btn.addEventListener('lostpointercapture', () => endDrag(true));
+btn.addEventListener('pointercancel', (e) => {
+  if (e.pointerId === activePointerId) endDrag(true);
+});
+btn.addEventListener('lostpointercapture', (e) => {
+  if (pressed && e.pointerId === activePointerId) endDrag(true);
+});
 btn.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   window.vt.contextMenu();
 });
 
-/* ------------------------------------------------- microphone capture -- */
-let micStream = null, recorder = null;
+/* ----------------------------------------- local Shenava recognition ---- */
+let engineWorker = null;
+let engineReady = false;
+let engineLoadPromise = null;
+let pendingModel = null;
+let mic = null;
+let committedWords = [];
+let openWords = [];
+let tailWords = [];
+let lastTranscript = '';
+
 window.__micDebug = [];
+window.__shenavaDebug = { ready: false, modelLoadMs: 0, pcmChunks: 0 };
+
 const micTrace = (step, extra) => {
   window.__micDebug.push(step + (extra !== undefined ? ': ' + extra : ''));
-  console.log('[mic]', step, extra ?? '');
+  console.log('[shenava]', step, extra ?? '');
 };
 
-// Same capture path as the CloudCLI UI voice composer: MediaRecorder webm/opus
-// chunks streamed to Soniox with audio_format "auto" (the server auto-detects
-// the container — raw PCM was silently decoded as garbage).
-async function startMic() {
-  if (recorder) return;
-  micTrace('startMic called');
-  try {
-    micTrace('calling getUserMedia');
-    micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video: false,
-    });
-    micTrace('getUserMedia resolved', micStream.getAudioTracks()[0]?.label);
-    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-      ? 'audio/webm;codecs=opus'
-      : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
-    recorder = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
-    let chunkCount = 0;
-    recorder.ondataavailable = async (e) => {
-      if (!e.data || e.data.size === 0) return;
-      chunkCount += 1;
-      if (chunkCount === 1 || chunkCount % 20 === 0) micTrace('audio chunk #' + chunkCount, `${e.data.size}B ${mime || 'default'}`);
-      const buf = await e.data.arrayBuffer();
-      window.vt.sendAudio(new Uint8Array(buf));
-    };
-    recorder.onerror = (e) => micTrace('recorder error', String(e.error || ''));
-    recorder.start(250);
-    micTrace('recorder started', mime || 'default mimeType');
-  } catch (err) {
-    micTrace('FAILED', `${err.name}: ${err.message}`);
-    console.error('mic start failed:', err);
-    btn.classList.remove('recording', 'connecting');
-    btn.classList.add('error');
-    btn.title = 'دسترسی به میکروفون ممکن نیست: ' + err.message;
-    setTimeout(() => { btn.classList.remove('error'); btn.classList.add('idle'); }, 2500);
-    window.vt.toggle(); // ask main to abort the session side
+function exactArrayBuffer(bytes) {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
+function wordsToText(words) {
+  let text = '';
+  for (const word of words) {
+    if (text && !word.join) text += ' ';
+    text += word.text;
+  }
+  return text;
+}
+
+function publishTranscript(hasFinal) {
+  lastTranscript = wordsToText([...committedWords, ...openWords, ...tailWords]);
+  window.vt.transcript(lastTranscript, hasFinal);
+}
+
+function applyEvents(events) {
+  for (const event of events) {
+    if (event.type === 'commit') {
+      committedWords.push(...event.words);
+      openWords = [];
+      tailWords = [];
+      publishTranscript(true);
+    } else if (event.type === 'partial') {
+      openWords = event.open || [];
+      tailWords = event.tail || [];
+      publishTranscript(false);
+    }
   }
 }
 
-function stopMic() {
-  try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch {}
-  try { if (micStream) micStream.getTracks().forEach((t) => t.stop()); } catch {}
-  recorder = null; micStream = null;
+function resetTranscript() {
+  committedWords = [];
+  openWords = [];
+  tailWords = [];
+  lastTranscript = '';
 }
 
-window.vt.onMicStart(() => { void startMic(); });
+function handleEngineMessage(event) {
+  const message = event.data;
+  if (message.type === 'ready') {
+    const model = pendingModel;
+    pendingModel = null;
+    engineWorker.postMessage({ type: 'model', model }, [model]);
+  } else if (message.type === 'loaded') {
+    engineReady = true;
+    window.__shenavaDebug.ready = true;
+    window.__shenavaDebug.modelLoadMs = Math.round(message.milliseconds);
+    micTrace('model loaded', `${Math.round(message.milliseconds)}ms`);
+    window.vt.engineReady(window.__shenavaDebug.modelId);
+  } else if (message.type === 'started') {
+    window.vt.recordingStarted();
+  } else if (message.type === 'events') {
+    applyEvents(message.events);
+  } else if (message.type === 'stopped') {
+    window.vt.recordingStopped(lastTranscript);
+  } else if (message.type === 'error') {
+    reportEngineError(new Error(message.message));
+  }
+}
+
+function reportEngineError(error) {
+  const message = error?.message || String(error);
+  micTrace('FAILED', message);
+  window.vt.engineError(message);
+}
+
+async function loadEngine() {
+  engineWorker = new Worker('tinyasr-worker.js');
+  engineWorker.onmessage = handleEngineMessage;
+  engineWorker.onerror = (event) => reportEngineError(new Error(event.message));
+  const assets = await window.vt.loadEngineAssets();
+  const wasm = exactArrayBuffer(assets.wasm);
+  const vad = exactArrayBuffer(assets.vad);
+  pendingModel = exactArrayBuffer(assets.model);
+  window.__shenavaDebug.modelId = assets.modelId;
+  window.__shenavaDebug.modelName = assets.modelName;
+  engineWorker.postMessage({ type: 'init', wasm, vad }, [wasm, vad]);
+}
+
+engineLoadPromise = loadEngine().catch(reportEngineError);
+
+const workletSource = `
+class ShenavaPcmProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ratio = sampleRate / 16000;
+    this.position = 0;
+    this.previous = 0;
+    this.filteredPrevious = 0;
+    this.output = [];
+  }
+  process(inputs) {
+    const channel = inputs[0]?.[0];
+    if (!channel) return true;
+    const filtered = new Float32Array(channel.length);
+    for (let index = 0; index < channel.length; index += 1) {
+      const before = index > 0 ? channel[index - 1] : this.previous;
+      const current = channel[index];
+      const after = index + 1 < channel.length ? channel[index + 1] : current;
+      filtered[index] = this.ratio >= 2 ? (before + current + after) / 3 : current;
+    }
+    let position = this.position;
+    while (position < channel.length - 1) {
+      const index = Math.floor(position);
+      const fraction = position - index;
+      const first = index < 0 ? this.filteredPrevious : filtered[index];
+      this.output.push(first + (filtered[index + 1] - first) * fraction);
+      position += this.ratio;
+    }
+    this.position = position - channel.length;
+    this.previous = channel[channel.length - 1];
+    this.filteredPrevious = filtered[filtered.length - 1];
+    if (this.output.length >= 640) {
+      const output = Float32Array.from(this.output);
+      this.output = [];
+      this.port.postMessage(output, [output.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('shenava-pcm', ShenavaPcmProcessor);
+`;
+
+async function startMic(languageHints = ['fa']) {
+  if (mic) return;
+  try {
+    await engineLoadPromise;
+    if (!engineReady) throw new Error('مدل شنوا هنوز آماده نشده است.');
+    micTrace('calling getUserMedia');
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+      video: false,
+    });
+    const context = new AudioContext();
+    const moduleUrl = URL.createObjectURL(new Blob([workletSource], { type: 'text/javascript' }));
+    await context.audioWorklet.addModule(moduleUrl);
+    URL.revokeObjectURL(moduleUrl);
+    const source = context.createMediaStreamSource(stream);
+    const processor = new AudioWorkletNode(context, 'shenava-pcm');
+    const silentOutput = context.createGain();
+    silentOutput.gain.value = 0;
+    source.connect(processor);
+    processor.connect(silentOutput);
+    silentOutput.connect(context.destination);
+    resetTranscript();
+    const languages = Array.isArray(languageHints) && languageHints.length
+      ? languageHints
+      : ['fa'];
+    engineWorker.postMessage({
+      type: 'start',
+      languages: languages.join(','),
+      startLanguage: languages[0],
+    });
+    let chunkCount = 0;
+    processor.port.onmessage = (event) => {
+      const audio = event.data;
+      chunkCount += 1;
+      window.__shenavaDebug.pcmChunks = chunkCount;
+      if (chunkCount === 1 || chunkCount % 25 === 0) {
+        micTrace(`pcm chunk #${chunkCount}`, `${audio.length} samples`);
+      }
+      engineWorker.postMessage({ type: 'audio', audio }, [audio.buffer]);
+    };
+    if (context.state === 'suspended') await context.resume();
+    mic = { stream, context, source, processor, silentOutput };
+    micTrace('microphone started', stream.getAudioTracks()[0]?.label);
+  } catch (error) {
+    closeMic();
+    reportEngineError(error);
+  }
+}
+
+function closeMic() {
+  const active = mic;
+  mic = null;
+  if (!active) return;
+  try { active.processor.disconnect(); } catch {}
+  try { active.source.disconnect(); } catch {}
+  try { active.silentOutput.disconnect(); } catch {}
+  try { active.stream.getTracks().forEach((track) => track.stop()); } catch {}
+  try { void active.context.close(); } catch {}
+}
+
+function stopMic() {
+  closeMic();
+  if (engineWorker && engineReady) engineWorker.postMessage({ type: 'stop' });
+  else window.vt.recordingStopped(lastTranscript);
+}
+
+window.vt.onMicStart((languages) => { void startMic(languages); });
 window.vt.onMicStop(() => stopMic());
 </script>
 </body>
