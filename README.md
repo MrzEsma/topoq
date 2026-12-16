@@ -10,10 +10,22 @@
 
 ## اجرا
 
+نسخهٔ آمادهٔ ویندوز را از [آخرین Release](https://github.com/MrzEsma/topoq/releases/latest)
+دانلود کنید، فایل ZIP را از حالت فشرده خارج کنید و `Topoq.exe` را اجرا کنید.
+این نسخه portable است و نصب جداگانه‌ای لازم ندارد.
+
+برای اجرای مستقیم از سورس:
+
 ```powershell
 cd C:\Users\Raitop_ir\projects\voice-typer
 npm install
 npm start
+```
+
+برای ساخت بستهٔ portable ویندوز:
+
+```powershell
+npm run package:win
 ```
 
 1. روی فیلد متنی مقصد کلیک کنید.

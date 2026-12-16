@@ -1,4 +1,5 @@
 node_modules/
+dist/
 *.log
 scripts/testing/.vt-*
 scripts/testing/.touch-probe.json

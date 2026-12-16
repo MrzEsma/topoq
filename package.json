@@ -6,6 +6,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "package:win": "npx --yes @electron/packager@20.3.1 . Topoq --platform=win32 --arch=x64 --out=dist --overwrite --icon=assets/icon.ico --prune=true --ignore=^/dist --ignore=^/scripts/testing",
     "gen-icon": "node scripts/gen-icon.mjs",
     "test:typer": "node scripts/test-typer.cjs"
   },
