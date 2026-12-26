@@ -38,18 +38,32 @@ function makeNonActivating(win) {
 
 const APP_DIR = __dirname;
 const ICON_PATH = path.join(APP_DIR, 'assets', 'icon.png');
-const ENGINE_WASM_PATH = path.join(APP_DIR, 'assets', 'shenava', 'tinyasr.wasm');
+const ENGINE_WASM_PATHS = {
+  legacy: path.join(APP_DIR, 'assets', 'shenava', 'tinyasr.wasm'),
+  v10: path.join(APP_DIR, 'assets', 'shenava', 'tinyasr-v10.wasm'),
+};
 const ENGINE_VAD_PATH = path.join(APP_DIR, 'assets', 'shenava', 'silero_vad.onnx');
 const ENGINE_MODELS = {
   'shenava-rizeh-v1.5': {
     id: 'shenava-rizeh-v1.5',
     name: 'Shenava Rizeh v1.5',
     path: path.join(APP_DIR, 'assets', 'shenava', 'shenava-rizeh-v1.5.tzf'),
+    languages: ['fa', 'en'],
+    engineApi: 'legacy',
   },
   'shenava-rizeh-v1.6': {
     id: 'shenava-rizeh-v1.6',
     name: 'Shenava Rizeh v1.6',
     path: path.join(APP_DIR, 'assets', 'shenava', 'shenava-rizeh-v1.6.tzf'),
+    languages: ['fa', 'en'],
+    engineApi: 'legacy',
+  },
+  'tinyasr-fa': {
+    id: 'tinyasr-fa',
+    name: 'TinyASR Persian (Telegram)',
+    path: path.join(APP_DIR, 'assets', 'shenava', 'tinyasr-fa.tzf'),
+    languages: ['fa'],
+    engineApi: 'v10',
   },
 };
 const DEFAULT_MODEL_ID = 'shenava-rizeh-v1.6';
@@ -260,6 +274,12 @@ function selectedModel() {
   return ENGINE_MODELS[config.modelId] || ENGINE_MODELS[DEFAULT_MODEL_ID];
 }
 
+function selectedLanguageHints() {
+  const supported = selectedModel().languages;
+  const selected = config.languageHints.filter((language) => supported.includes(language));
+  return selected.length ? selected : [supported[0]];
+}
+
 function modelMenuTemplate() {
   return Object.values(ENGINE_MODELS).map((model) => ({
     label: model.name,
@@ -334,7 +354,7 @@ async function startRecording() {
   startRequested = true;
   setState('connecting');
   if (engineReady && buttonWin && !buttonWin.isDestroyed()) {
-    buttonWin.webContents.send('vt:mic-start', config.languageHints);
+    buttonWin.webContents.send('vt:mic-start', selectedLanguageHints());
   }
 }
 
@@ -432,7 +452,7 @@ function registerIpc() {
     autostart: config.autostart,
     modelId: config.modelId,
     modelName: selectedModel().name,
-    models: Object.values(ENGINE_MODELS).map(({ id, name }) => ({ id, name })),
+    models: Object.values(ENGINE_MODELS).map(({ id, name, languages }) => ({ id, name, languages })),
     offline: true,
   }));
 
@@ -453,11 +473,12 @@ function registerIpc() {
     const model = selectedModel();
     if (!engineAssets.has(model.id)) {
       engineAssets.set(model.id, {
-        wasm: fs.readFileSync(ENGINE_WASM_PATH),
+        wasm: fs.readFileSync(ENGINE_WASM_PATHS[model.engineApi]),
         vad: fs.readFileSync(ENGINE_VAD_PATH),
         model: fs.readFileSync(model.path),
         modelId: model.id,
         modelName: model.name,
+        engineApi: model.engineApi,
       });
     }
     return engineAssets.get(model.id);
@@ -468,7 +489,7 @@ function registerIpc() {
     engineReady = true;
     console.log(`[topoq] ${selectedModel().name} ready`);
     if (startRequested && state === 'connecting' && buttonWin && !buttonWin.isDestroyed()) {
-      buttonWin.webContents.send('vt:mic-start', config.languageHints);
+      buttonWin.webContents.send('vt:mic-start', selectedLanguageHints());
     }
   });
 

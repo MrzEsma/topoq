@@ -1,7 +1,7 @@
 {
   "name": "topoq",
   "productName": "Topoq",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Topoq (تپق), offline Persian dictation for Windows with Shenava Rizeh and tinyasr",
   "main": "main.js",
   "scripts": {

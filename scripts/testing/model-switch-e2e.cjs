@@ -106,7 +106,7 @@ async function choose(settings, modelId) {
       name: option.textContent
     }))
   })`));
-  const expectedIds = ['shenava-rizeh-v1.5', 'shenava-rizeh-v1.6'];
+  const expectedIds = ['shenava-rizeh-v1.5', 'shenava-rizeh-v1.6', 'tinyasr-fa'];
   const ids = ui.models.map((model) => model.id);
   if (JSON.stringify(ids) !== JSON.stringify(expectedIds)) {
     throw new Error(`unexpected model options: ${JSON.stringify(ids)}`);
@@ -116,12 +116,20 @@ async function choose(settings, modelId) {
   console.log(`v1.5 ready: ${v15.modelName}, ${v15.width}x${v15.height}`);
   const v16 = await choose(settings, 'shenava-rizeh-v1.6');
   console.log(`v1.6 ready: ${v16.modelName}, ${v16.width}x${v16.height}`);
+  const shenavaEnglishEnabled = !(await settings.evaluate("document.getElementById('langEn').disabled"));
+  const tinyAsr = await choose(settings, 'tinyasr-fa');
+  console.log(`TinyASR ready: ${tinyAsr.modelName}, ${tinyAsr.width}x${tinyAsr.height}`);
+  const tinyAsrEnglishDisabled = await settings.evaluate("document.getElementById('langEn').disabled");
+  const finalModelId = process.env.VT_FINAL_MODEL || 'shenava-rizeh-v1.6';
+  await choose(settings, finalModelId);
   await settings.evaluate('window.close()');
   settings.socket.close();
 
   const pass = ui.title === 'تنظیمات تپق'
     && v15.width === 40 && v15.height === 40
-    && v16.width === 40 && v16.height === 40;
+    && v16.width === 40 && v16.height === 40
+    && tinyAsr.width === 40 && tinyAsr.height === 40
+    && shenavaEnglishEnabled && tinyAsrEnglishDisabled;
   console.log(pass ? 'MODEL SWITCH E2E PASS' : 'MODEL SWITCH E2E FAIL');
   process.exit(pass ? 0 : 1);
 })().catch((error) => {

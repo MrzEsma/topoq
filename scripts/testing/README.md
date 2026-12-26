@@ -28,7 +28,8 @@ cannot be validated reliably in plain Node.
 5. **Model switching**:
    - Keep the debug Electron process from step 2 running.
    - Run `node scripts/testing/model-switch-e2e.cjs`.
-   - Switches through the settings UI to v1.5 and back to v1.6, verifies both
-     models load, the choice persists, and the floating button stays 40×40.
+   - Switches through the settings UI across v1.5, v1.6, and TinyASR Persian,
+     verifies every model loads, the choice persists, and the floating button
+     stays 40×40.
 
 The floating window invariants in `CLAUDE.md` still apply to every test.

@@ -262,7 +262,7 @@ async function loadEngine() {
   pendingModel = exactArrayBuffer(assets.model);
   window.__shenavaDebug.modelId = assets.modelId;
   window.__shenavaDebug.modelName = assets.modelName;
-  engineWorker.postMessage({ type: 'init', wasm, vad }, [wasm, vad]);
+  engineWorker.postMessage({ type: 'init', wasm, vad, engineApi: assets.engineApi }, [wasm, vad]);
 }
 
 engineLoadPromise = loadEngine().catch(reportEngineError);

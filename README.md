@@ -3,10 +3,11 @@
 یک دکمهٔ شناور برای تایپ با صدا در هر فیلد متنی ویندوز. روی دکمه کلیک کنید،
 صحبت کنید و متن هم‌زمان در برنامه‌ای که فوکوس دارد تایپ می‌شود.
 
-تشخیص گفتار با مدل‌های **Shenava Rizeh v1.5** و **Shenava Rizeh v1.6** و موتور
-**tinyasr** کاملاً روی همین کامپیوتر انجام می‌شود؛ صدا به اینترنت یا سرویس ابری
-ارسال نمی‌شود و کلید API لازم نیست. v1.6 انتخاب پیش‌فرض است و هر دو مدل از
-تنظیمات یا منوی Tray قابل انتخاب‌اند.
+تشخیص گفتار با مدل‌های **Shenava Rizeh v1.5**، **Shenava Rizeh v1.6** و
+**TinyASR Persian (Telegram)** کاملاً روی همین کامپیوتر انجام می‌شود؛ صدا به
+اینترنت یا سرویس ابری ارسال نمی‌شود و کلید API لازم نیست. v1.6 انتخاب پیش‌فرض
+است و هر سه مدل از تنظیمات یا منوی Tray قابل انتخاب‌اند. مدل TinyASR فقط فارسی
+است؛ دو مدل Shenava از فارسی و انگلیسی پشتیبانی می‌کنند.
 
 ## اجرا
 
@@ -42,7 +43,7 @@ npm run package:win
 میکروفون
   → AudioWorklet (تبدیل به PCM تک‌کانالهٔ 16kHz)
   → tinyasr WebAssembly Worker
-  → Shenava Rizeh v1.5 یا v1.6 + Silero VAD
+  → Shenava Rizeh v1.5/v1.6 یا TinyASR Persian + Silero VAD
   → متن موقت/نهایی
   → Typer (Win32 SendInput / Unicode)
   → فیلد متنی فوکوس‌شده
@@ -78,5 +79,6 @@ node scripts/testing/e2e-in-app.cjs
 - Models:
   - https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.5
   - https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6
+  - https://huggingface.co/TelegramMessenger/TinyASR
 - Engine: https://github.com/dkaraush/tinyasr
 - Voice activity detection: https://github.com/snakers4/silero-vad

@@ -1,15 +1,16 @@
 # Topoq (تپق) — agent handoff
 
 Local Windows tray app with a 40×40 always-on-top floating microphone button.
-Speech is recognized fully offline with selectable Shenava Rizeh v1.5/v1.6 through tinyasr
-WebAssembly, then typed into the currently focused control with Win32
-`SendInput`.
+Speech is recognized fully offline with selectable Shenava Rizeh v1.5/v1.6 or
+Telegram TinyASR Persian through tinyasr WebAssembly, then typed into the
+currently focused control with Win32 `SendInput`.
 
 ## Current status
 
 Verified inside Electron on 2026-12-16:
 
-- Both Shenava TZF models, Silero VAD, and `tinyasr.wasm` load locally.
+- Both Shenava TZF models, TinyASR Persian, Silero VAD, and their matching
+  tinyasr WASM engines load locally.
 - Model load completed in about 0.5 seconds on this laptop.
 - The microphone path produces 16 kHz mono `Float32Array` chunks.
 - Recording remains stable, stops cleanly, and real OS taps work.
@@ -50,7 +51,8 @@ main throttle → Typer.syncTo() → focused Windows control`.
 
 ## Recognition behavior
 
-- The model supports Persian and English; config defaults to `['fa']`.
+- Shenava supports Persian and English; TinyASR Persian supports only Persian.
+  Config defaults to `['fa']`, and unsupported hints are filtered per model.
 - AudioWorklet downsamples the device's native rate to 16 kHz and emits about
   40 ms per chunk.
 - Renderer transcript = committed words + current open words + current tail.

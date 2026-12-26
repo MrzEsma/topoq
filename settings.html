@@ -48,7 +48,7 @@
     <div>
       <label>مدل تشخیص گفتار</label>
       <select id="modelSelect" aria-label="مدل تشخیص گفتار"></select>
-      <div class="hint">مدل سبک فارسی/انگلیسی با موتور tinyasr</div>
+      <div class="hint">مدل‌های سبک آفلاین با موتور tinyasr</div>
     </div>
     <span class="badge">آفلاین</span>
   </div>
@@ -71,6 +71,14 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+let models = [];
+
+function updateLanguageAvailability(modelId) {
+  const model = models.find((item) => item.id === modelId);
+  const supportsEnglish = model?.languages.includes('en');
+  $('langEn').disabled = !supportsEnglish;
+  $('langEn').closest('label').style.opacity = supportsEnglish ? '1' : '.45';
+}
 
 window.settingsApi.onNotice((message) => {
   const notice = $('notice');
@@ -80,21 +88,28 @@ window.settingsApi.onNotice((message) => {
 
 window.settingsApi.onModelChanged((modelId) => {
   $('modelSelect').value = modelId;
+  updateLanguageAvailability(modelId);
 });
 
 (async () => {
   const config = await window.settingsApi.getConfig();
+  models = config.models;
   const modelSelect = $('modelSelect');
-  for (const model of config.models) {
+  for (const model of models) {
     const option = document.createElement('option');
     option.value = model.id;
     option.textContent = model.name;
     modelSelect.append(option);
   }
   modelSelect.value = config.modelId;
+  updateLanguageAvailability(config.modelId);
   $('langFa').checked = config.languageHints.includes('fa');
   $('langEn').checked = config.languageHints.includes('en');
 })();
+
+$('modelSelect').addEventListener('change', () => {
+  updateLanguageAvailability($('modelSelect').value);
+});
 
 $('saveBtn').addEventListener('click', async () => {
   const languageHints = [];

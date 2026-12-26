@@ -5,6 +5,7 @@ let memory = null;
 let vad = null;
 let model = 0;
 let session = 0;
+let engineApi = 'legacy';
 const BEAM = 1;
 
 const mem = () => new Uint8Array(memory.buffer);
@@ -57,6 +58,7 @@ self.onmessage = (event) => {
   const message = event.data;
   try {
     if (message.type === 'init') {
+      engineApi = message.engineApi || 'legacy';
       const now = () => performance.now() / 1000;
       vad = new Uint8Array(message.vad);
       engine = new WebAssembly.Instance(
@@ -95,16 +97,32 @@ self.onmessage = (event) => {
       if (!model) throw new Error('Shenava model is not loaded');
       const languages = cstr(message.languages);
       const startLanguage = cstr(message.startLanguage || 'fa');
-      session = engine.tinyasr_session_new(
-        model,
-        languages[0],
-        startLanguage[0],
-        engine.tinyasr_clock(),
-        BEAM
-      );
+      let sessionError = '';
+      if (engineApi === 'v10') {
+        const errorPtr = engine.tinyasr_alloc(512);
+        session = engine.tinyasr_session_new(
+          model,
+          startLanguage[0],
+          engine.tinyasr_clock(),
+          BEAM,
+          0,
+          errorPtr,
+          512
+        );
+        sessionError = readString(errorPtr) || '';
+        engine.tinyasr_dealloc(errorPtr, 512);
+      } else {
+        session = engine.tinyasr_session_new(
+          model,
+          languages[0],
+          startLanguage[0],
+          engine.tinyasr_clock(),
+          BEAM
+        );
+      }
       free(languages);
       free(startLanguage);
-      if (!session) throw new Error('Shenava session could not be created');
+      if (!session) throw new Error(sessionError || 'Speech recognition session could not be created');
       postMessage({ type: 'started' });
       return;
     }
